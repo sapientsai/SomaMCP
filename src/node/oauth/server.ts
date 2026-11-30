@@ -52,7 +52,7 @@ export type Lifetimes = {
  *   on its origin. A `*` port and plain http are for loopback hosts only. Creating the server
  *   throws on a pattern outside these rules. Unset allows loopback URIs only; `[]` allows none.
  *   A registration is all or nothing: one URI off the list refuses the whole request, and the
- *   server logs a warning naming each refused URI. Some clients register URIs on several hosts
+ *   server logs a warning naming the refused URIs, up to ten. Some clients register URIs on several hosts
  *   at once; Gemini lists `oauth-redirect.googleusercontent.com`,
  *   `oauth-redirect-sandbox.googleusercontent.com` and `oauth-redirect-test.googleusercontent.com`,
  *   so all three must be allowed.

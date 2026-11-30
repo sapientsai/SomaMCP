@@ -582,6 +582,27 @@ describe("widenScopesOnRefresh", () => {
     ])
   })
 
+  it("logs no widening for a widened refresh that acceptSignIn then refuses", async () => {
+    const { clientId, provider, server, tokens, warnings } = await signedInBeforeTheListGrew({
+      acceptSignIn: () => "Not on the list.",
+      widenScopesOnRefresh: true,
+    })
+    const idToken = [{ alg: "none" }, { email: "x@example.com" }]
+      .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
+      .join(".")
+    provider.queue(
+      json({
+        access_token: "a2",
+        expires_in: 3600,
+        id_token: `${idToken}.x`,
+        refresh_token: "r2",
+        scope: "User.Read Contacts.ReadWrite",
+      }),
+    )
+    expect(wire(await refreshWith(server, clientId, tokens.refresh_token ?? "")).description).toBe("Not on the list.")
+    expect(warnings).toEqual([])
+  })
+
   it("logs no widening when the provider grants nothing new, or refuses", async () => {
     const quietGrant = await signedInBeforeTheListGrew({ widenScopesOnRefresh: true })
     quietGrant.provider.queue(json({ access_token: "a2", expires_in: 3600, refresh_token: "r2", scope: "User.Read" }))

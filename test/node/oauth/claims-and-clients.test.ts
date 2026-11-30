@@ -286,6 +286,19 @@ describe("dynamic client registration (RFC 7591)", () => {
     server.close()
   })
 
+  it("cuts each client-sent value short in the warning", async () => {
+    const { logger, warnings } = warningsLogger()
+    const server = createTestServer(createFakeProvider(), { logger })
+    await server.register({
+      client_name: "n".repeat(5000),
+      redirect_uris: [`https://evil.example/${"p".repeat(5000)}`],
+    })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]?.length).toBeLessThan(700)
+    expect(warnings[0]).toContain(`"${"n".repeat(200)}…"`)
+    server.close()
+  })
+
   it("warns about nothing when every URI is allowed", async () => {
     const { logger, warnings } = warningsLogger()
     const server = createTestServer(createFakeProvider(), { logger })

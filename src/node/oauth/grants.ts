@@ -258,6 +258,12 @@ export const createGrants = (
       logger.error("[somamcp/oauth] could not save a refused widening:", error)
     })
 
+  /** Whether `tokens` answered a request for the server's whole list, rather than the grant's. */
+  type Refreshed = { readonly tokens: UpstreamTokens; readonly wide: boolean }
+
+  const narrowly = (result: Either<OAuthError, UpstreamTokens>): Either<OAuthError, Refreshed> =>
+    result.map((tokens) => ({ tokens, wide: false }))
+
   /**
    * The provider's refresh, asking for `widened` first when there is one. A provider that refuses
    * it (Microsoft: AADSTS65001, no consent yet) is asked again with `scope`, as without widening,
@@ -268,22 +274,18 @@ export const createGrants = (
     refreshToken: string,
     scope: Option<string>,
     widened: Option<string>,
-    granted: ReadonlyArray<string>,
-  ): Promise<Either<OAuthError, UpstreamTokens>> => {
+  ): Promise<Either<OAuthError, Refreshed>> => {
     const asked = await worthAsking(key, widened)
-    if (asked.isNone()) return upstream.refresh(refreshToken, scope)
+    if (asked.isNone()) return narrowly(await upstream.refresh(refreshToken, scope))
     const wide = await upstream.refresh(refreshToken, asked)
     const declined = wide.fold(
       (error) =>
         error._tag === "ProviderRejected" ? Option<ProviderRejected>(error) : Option.none<ProviderRejected>(),
-      (fresh) => {
-        logWidened(granted, fresh.scope)
-        return Option.none<ProviderRejected>()
-      },
+      () => Option.none<ProviderRejected>(),
     )
     return declined.foldAsync(
-      () => wide,
-      (refusal) => narrowAfter(refusal, key, asked, refreshToken, scope),
+      () => wide.map((tokens) => ({ tokens, wide: true })),
+      async (refusal) => narrowly(await narrowAfter(refusal, key, asked, refreshToken, scope)),
     )
   }
 
@@ -332,11 +334,10 @@ export const createGrants = (
       upstreamRefresh.getOrElse(() => ""),
       scope,
       widened,
-      grant.scope,
     )
     return refreshed.fold(
       (error) => Promise.resolve(Left<OAuthError, TokenResponse>(error)),
-      async (fresh) => {
+      async ({ tokens: fresh, wide }) => {
         // Again, on the tokens this refresh started from: a revocation while the provider
         // answered must not be outrun by the newer issue time of what it answered with.
         if (await isRevoked(current)) return Left<OAuthError, TokenResponse>(Errors.signInRefused(REVOKED))
@@ -352,6 +353,8 @@ export const createGrants = (
         const refused = refusal(tokens)
         if (refused.isSome()) return Left<OAuthError, TokenResponse>(Errors.signInRefused(refused.getOrElse(() => "")))
         await keepUpstream(grant.upstreamTokenKey, tokens)
+        // Only once the widened tokens are kept: a refresh refused or failed above widened nothing.
+        if (wide) logWidened(grant.scope, tokens.scope)
         return Right<OAuthError, TokenResponse>(await issuePair(grant.clientId, tokens, grant.upstreamTokenKey))
       },
     )
