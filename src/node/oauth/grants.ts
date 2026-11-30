@@ -268,6 +268,7 @@ export const createGrants = (
     refreshToken: string,
     scope: Option<string>,
     widened: Option<string>,
+    granted: ReadonlyArray<string>,
   ): Promise<Either<OAuthError, UpstreamTokens>> => {
     const asked = await worthAsking(key, widened)
     if (asked.isNone()) return upstream.refresh(refreshToken, scope)
@@ -275,7 +276,10 @@ export const createGrants = (
     const declined = wide.fold(
       (error) =>
         error._tag === "ProviderRejected" ? Option<ProviderRejected>(error) : Option.none<ProviderRejected>(),
-      () => Option.none<ProviderRejected>(),
+      (fresh) => {
+        logWidened(granted, fresh.scope)
+        return Option.none<ProviderRejected>()
+      },
     )
     return declined.foldAsync(
       () => wide,
@@ -328,6 +332,7 @@ export const createGrants = (
       upstreamRefresh.getOrElse(() => ""),
       scope,
       widened,
+      grant.scope,
     )
     return refreshed.fold(
       (error) => Promise.resolve(Left<OAuthError, TokenResponse>(error)),
@@ -349,6 +354,19 @@ export const createGrants = (
         await keepUpstream(grant.upstreamTokenKey, tokens)
         return Right<OAuthError, TokenResponse>(await issuePair(grant.clientId, tokens, grant.upstreamTokenKey))
       },
+    )
+  }
+
+  /**
+   * Logs a widened refresh that came back with scopes the grant lacked. Without it, a widened
+   * sign-in shows only in how tools behave. A provider that grants nothing new logs nothing, so
+   * one that keeps answering narrowly stays quiet.
+   */
+  const logWidened = (before: ReadonlyArray<string>, after: ReadonlyArray<string>): void => {
+    const gained = after.filter((scope) => !holdsScope(before, scope, settings.scopeKey))
+    if (gained.length === 0) return
+    logger.warn(
+      `[somamcp/oauth] a refresh widened a sign-in to the server's scopes: it gained ${gained.join(" ")}, and now holds ${after.join(" ")}.`,
     )
   }
 

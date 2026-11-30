@@ -565,6 +565,36 @@ describe("widenScopesOnRefresh", () => {
     expect(provider.requests[1]?.body.has("scope")).toBe(false)
   })
 
+  it("logs a refresh that widened the grant, naming what it gained, once", async () => {
+    const { clientId, provider, server, tokens, warnings } = await signedInBeforeTheListGrew({
+      widenScopesOnRefresh: true,
+    })
+    provider.queue(
+      json({ access_token: "a2", expires_in: 3600, refresh_token: "r2", scope: "User.Read Contacts.ReadWrite" }),
+    )
+    const next = right(await refreshWith(server, clientId, tokens.refresh_token ?? ""))
+    provider.queue(
+      json({ access_token: "a3", expires_in: 3600, refresh_token: "r3", scope: "User.Read Contacts.ReadWrite" }),
+    )
+    right(await refreshWith(server, clientId, next.refresh_token ?? ""))
+    expect(warnings.map((w) => String(w[0]))).toEqual([
+      "[somamcp/oauth] a refresh widened a sign-in to the server's scopes: it gained Contacts.ReadWrite, and now holds User.Read Contacts.ReadWrite.",
+    ])
+  })
+
+  it("logs no widening when the provider grants nothing new, or refuses", async () => {
+    const quietGrant = await signedInBeforeTheListGrew({ widenScopesOnRefresh: true })
+    quietGrant.provider.queue(json({ access_token: "a2", expires_in: 3600, refresh_token: "r2", scope: "User.Read" }))
+    right(await refreshWith(quietGrant.server, quietGrant.clientId, quietGrant.tokens.refresh_token ?? ""))
+    expect(quietGrant.warnings).toEqual([])
+
+    const refused = await signedInBeforeTheListGrew({ widenScopesOnRefresh: true })
+    refused.provider.queue(consentMissing())
+    refused.provider.queue(json({ access_token: "a2", expires_in: 3600, refresh_token: "r2", scope: "User.Read" }))
+    right(await refreshWith(refused.server, refused.clientId, refused.tokens.refresh_token ?? ""))
+    expect(refused.warnings.map((w) => String(w[0])).filter((w) => w.includes("widened"))).toEqual([])
+  })
+
   it("asks for the whole list when the grant lacks some, and keeps what the provider reports", async () => {
     const { clientId, provider, server, tokens } = await signedInBeforeTheListGrew({ widenScopesOnRefresh: true })
     provider.queue(

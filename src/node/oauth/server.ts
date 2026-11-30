@@ -81,7 +81,8 @@ export type Lifetimes = {
  *   A provider that refuses (Microsoft, before consent: AADSTS65001) is asked again for the
  *   grant, so the refresh still works, and that sign-in isn't widened to the same list again
  *   for a day. Only a refresh that names no scope is widened; a client never adds to its
- *   grant. A user who narrowed `scope` at sign-in is widened to the whole list. Off by default.
+ *   grant. A user who narrowed `scope` at sign-in is widened to the whole list. A refresh that
+ *   gains scopes logs a warning naming them. Off by default.
  */
 export type OAuthProxyConfig = {
   // eslint-disable-next-line functype/prefer-option -- consumer-facing callback; see the note in types/core.ts on why public types stay plain
