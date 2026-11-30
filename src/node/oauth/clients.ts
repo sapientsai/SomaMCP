@@ -3,6 +3,7 @@ import type { Either } from "functype"
 import { Left, Option, Right, Try } from "functype"
 import { z } from "zod"
 
+import type { Logger } from "../../types/server.js"
 import { OAuthError } from "./errors.js"
 import type { Records, RegisteredClient } from "./records.js"
 import { randomHex, randomToken } from "./secrets.js"
@@ -156,6 +157,33 @@ export type RegistrationResponse = ClientRegistration & {
   token_endpoint_auth_method: string
 }
 
+/** The most refused URIs one warning lists; the body cap still allows hundreds. */
+const MAX_LOGGED_URIS = 10
+
+/** The most characters of one client-sent value a warning keeps. */
+const MAX_LOGGED_CHARS = 200
+
+/** A client-sent value for a log line: cut to `MAX_LOGGED_CHARS`, then JSON-quoted so it stays on one line. */
+const loggable = (value: string): string =>
+  JSON.stringify(value.length > MAX_LOGGED_CHARS ? `${value.slice(0, MAX_LOGGED_CHARS)}…` : value)
+
+/**
+ * The warning for a refused registration. It names every refused URI, not just the first, so
+ * the allow-list can be fixed in one pass: some clients register URIs on several hosts at once.
+ * Everything in it came from the client, so each value is cut short and JSON-quoted.
+ */
+const refusalWarning = (refused: ReadonlyArray<string>, request: ClientRegistration): string => {
+  const listed = refused.slice(0, MAX_LOGGED_URIS).map(loggable).join(", ")
+  const more = refused.length > MAX_LOGGED_URIS ? ` and ${refused.length - MAX_LOGGED_URIS} more` : ""
+  const subject = refused.length === 1 ? `redirect URI ${listed} is` : `redirect URIs ${listed}${more} are`
+  const client = Option(request.client_name).fold(
+    () => "",
+    (name) => `client ${loggable(name)}, `,
+  )
+  const total = request.redirect_uris.length
+  return `[somamcp/oauth] registration refused: ${subject} not in allowedRedirectUriPatterns (${client}${total} URI${total === 1 ? "" : "s"} in the request; one refused URI refuses them all)`
+}
+
 /** In seconds: how long a client is kept after it registers, and after each completed sign-in or refresh. */
 export type ClientLifetimes = { readonly claimed: number; readonly unclaimed: number }
 
@@ -168,6 +196,7 @@ export const createClientRegistry = (
   records: Records,
   patterns: ReadonlyArray<RedirectPattern>,
   lifetimes: ClientLifetimes,
+  logger: Pick<Logger, "warn">,
 ) => {
   const register = async (input: unknown): Promise<Either<OAuthError, RegistrationResponse>> => {
     const parsed = registrationSchema.safeParse(input)
@@ -182,8 +211,11 @@ export const createClientRegistry = (
       )
     }
     const request = parsed.data
-    const refused = Option(request.redirect_uris.find((uri) => !isAllowedRedirectUri(uri, patterns)))
-    if (refused.isSome()) return Left(OAuthError.redirectUriNotAllowed(refused.getOrElse(() => "")))
+    const refused = request.redirect_uris.filter((uri) => !isAllowedRedirectUri(uri, patterns))
+    if (refused.length > 0) {
+      logger.warn(refusalWarning(refused, request))
+      return Left(OAuthError.redirectUriNotAllowed(refused[0] ?? ""))
+    }
 
     const client: RegisteredClient = {
       callbackUrl: request.redirect_uris[0] ?? "",
