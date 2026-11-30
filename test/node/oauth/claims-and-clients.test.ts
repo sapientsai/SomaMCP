@@ -239,6 +239,61 @@ describe("dynamic client registration (RFC 7591)", () => {
     server.close()
   })
 
+  const warningsLogger = () => {
+    const warnings: string[] = []
+    const logger = {
+      error: () => {},
+      warn: (...args: unknown[]) => {
+        warnings.push(String(args[0]))
+      },
+    }
+    return { logger, warnings }
+  }
+
+  it("logs one warning naming every refused URI, the client and the count", async () => {
+    const { logger, warnings } = warningsLogger()
+    const server = createTestServer(createFakeProvider(), { logger })
+    const refused = await server.register({
+      client_name: "Gemini",
+      redirect_uris: ["https://claude.ai/ok", "https://evil.example/a", "https://evil.example/b"],
+    })
+    expect(left(refused)).toEqual({ _tag: "RedirectUriNotAllowed", uri: "https://evil.example/a" })
+    expect(warnings).toEqual([
+      '[somamcp/oauth] registration refused: redirect URIs "https://evil.example/a", "https://evil.example/b" are not in allowedRedirectUriPatterns (client "Gemini", 3 URIs in the request; one refused URI refuses them all)',
+    ])
+    server.close()
+  })
+
+  it("names a single refused URI, and leaves out a client name that wasn't sent", async () => {
+    const { logger, warnings } = warningsLogger()
+    const server = createTestServer(createFakeProvider(), { logger })
+    await server.register({ redirect_uris: ["https://evil.example/cb"] })
+    expect(warnings).toEqual([
+      '[somamcp/oauth] registration refused: redirect URI "https://evil.example/cb" is not in allowedRedirectUriPatterns (1 URI in the request; one refused URI refuses them all)',
+    ])
+    server.close()
+  })
+
+  it("keeps the warning to one line and ten URIs, whatever the client sends", async () => {
+    const { logger, warnings } = warningsLogger()
+    const server = createTestServer(createFakeProvider(), { logger })
+    const uris = Array.from({ length: 12 }, (_, i) => `https://evil.example/${i}\nforged`)
+    await server.register({ client_name: "x\n[somamcp/oauth] forged", redirect_uris: uris })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).not.toContain("\n")
+    expect(warnings[0]).toContain("and 2 more")
+    expect(warnings[0]).toContain("12 URIs in the request")
+    server.close()
+  })
+
+  it("warns about nothing when every URI is allowed", async () => {
+    const { logger, warnings } = warningsLogger()
+    const server = createTestServer(createFakeProvider(), { logger })
+    right(await server.register({ redirect_uris: ["https://claude.ai/ok"] }))
+    expect(warnings).toEqual([])
+    server.close()
+  })
+
   it("refuses an attacker's own URI under the default allow-list", async () => {
     const server = createTestServer(createFakeProvider(), { allowedRedirectUriPatterns: undefined })
     expect(left(await server.register({ redirect_uris: ["https://evil.example/cb"] }))._tag).toBe(

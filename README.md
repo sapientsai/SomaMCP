@@ -259,6 +259,8 @@ server.addTool({
 await server.start({ httpStream: { host: "0.0.0.0", port: 3000 }, transportType: "httpStream" })
 ```
 
+**Allow every redirect host a client registers.** A client registers its redirect URIs in one request, and one URI off `allowedRedirectUriPatterns` refuses them all. Some clients list several hosts at once. Gemini, for example, registers URIs on `oauth-redirect.googleusercontent.com`, `oauth-redirect-sandbox.googleusercontent.com` and `oauth-redirect-test.googleusercontent.com`, so all three must be on the list. The server logs a warning for each refused registration that names every URI it refused.
+
 **Use the tenant's GUID and `openid`.** With both, Microsoft sends an id token, the session knows who signed in, and accounts from other tenants are refused. With `common` or without `openid`, any account Entra ID lets sign in to the app gets a session, and nothing says whose it is. The server warns at startup when `openid` is missing.
 
 **Who signed in.** Tools get the user from the sign-in, never from a tool argument:

@@ -51,6 +51,11 @@ export type Lifetimes = {
  *   (one character) match only in the path and query, and a pattern with no path allows any path
  *   on its origin. A `*` port and plain http are for loopback hosts only. Creating the server
  *   throws on a pattern outside these rules. Unset allows loopback URIs only; `[]` allows none.
+ *   A registration is all or nothing: one URI off the list refuses the whole request, and the
+ *   server logs a warning naming each refused URI. Some clients register URIs on several hosts
+ *   at once; Gemini lists `oauth-redirect.googleusercontent.com`,
+ *   `oauth-redirect-sandbox.googleusercontent.com` and `oauth-redirect-test.googleusercontent.com`,
+ *   so all three must be allowed.
  * - `allowPlainPkce` — accept PKCE `plain` as well as `S256`. Defaults to false: OAuth 2.1 and
  *   the MCP spec require `S256`.
  * - `authorizationResponseIss` — send `iss` on redirects back to the client (RFC 9207). Defaults to true.
@@ -214,10 +219,15 @@ export const createAuthorizationServer = (config: OAuthProxyConfig) => {
       : createEncryptedStore(plainStore, config.encryptionKey ?? randomHex(), logger)
 
   const records = createRecords(store)
-  const clients = createClientRegistry(records, redirectPatterns, {
-    claimed: lifetimes.client,
-    unclaimed: unclaimedClient,
-  })
+  const clients = createClientRegistry(
+    records,
+    redirectPatterns,
+    {
+      claimed: lifetimes.client,
+      unclaimed: unclaimedClient,
+    },
+    logger,
+  )
   const acceptSignIn = Option(config.acceptSignIn).map(
     (accept) => (claims: Readonly<Record<string, unknown>>) => Option(accept(claims)),
   )
