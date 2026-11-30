@@ -57,7 +57,7 @@ export const createDiskStore = (options: DiskStoreOptions): TokenStore => {
   const fileFor = (key: string): string => join(directory, `${key.replace(/[^a-zA-Z0-9_-]/g, "_")}${extension}`)
 
   const ensureDirectory = async (): Promise<void> =>
-    (await Try.fromPromise(stat(directory))).fold(
+    (await Try.fromPromise(stat(directory))).fold<Promise<void>>(
       async (error) => {
         if (!isNotFound(error)) return Promise.reject(error)
         await mkdir(directory, { mode: 0o700, recursive: true })
