@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { s256 } from "../../../src/node/oauth/pkce.js"
-import { createMemoryStore } from "../../../src/node/oauth/stores/memory.js"
+import { s256 } from "../../../src/oauth/pkce.js"
+import { createMemoryStore } from "../../../src/oauth/stores/memory.js"
 import {
   authorize,
   AUTHORIZE,
@@ -302,7 +302,7 @@ describe("/oauth/callback", () => {
     const sent = provider.requests[0]
     expect(sent?.body.get("code")).toBe("upstream-code")
     expect(sent?.body.get("redirect_uri")).toBe(`${BASE}/oauth/callback`)
-    expect(s256(sent?.body.get("code_verifier") ?? "")).toBe(upstreamUrl.searchParams.get("code_challenge"))
+    expect(await s256(sent?.body.get("code_verifier") ?? "")).toBe(upstreamUrl.searchParams.get("code_challenge"))
   })
 
   it("completes a sign-in once: a second callback with the same state is refused", async () => {

@@ -25,10 +25,3 @@ export const NO_EXPIRY = Number.MAX_SAFE_INTEGER
 export const CLEANUP_INTERVAL_MS = 60_000
 
 export const expiresAtFor = (ttl?: number): number => (ttl ? Date.now() + ttl * 1000 : NO_EXPIRY)
-
-/** A repeating timer that never keeps the process alive by itself. */
-export const background = (intervalMs: number, run: () => void): (() => void) => {
-  const timer = setInterval(run, intervalMs)
-  timer.unref()
-  return () => clearInterval(timer)
-}

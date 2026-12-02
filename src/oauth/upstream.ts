@@ -4,7 +4,8 @@ import type { Either } from "functype"
 import { Left, List, Option, Right, Try } from "functype"
 import { z } from "zod"
 
-import type { Logger } from "../../types/server.js"
+import type { Logger } from "../types/server.js"
+import { toBase64, utf8 } from "../utils/bytes.js"
 import { OAuthError } from "./errors.js"
 import type { UpstreamTokens } from "./records.js"
 
@@ -118,9 +119,9 @@ export const createUpstream = (
 ): Upstream => {
   const basic = (config.clientAuthentication ?? "client_secret_basic") === "client_secret_basic"
   // RFC 6749 §2.3.1: each part is form-encoded before the pair is base64-encoded.
-  const basicCredentials = Buffer.from(
-    `${encodeURIComponent(config.clientId)}:${encodeURIComponent(config.clientSecret)}`,
-  ).toString("base64")
+  const basicCredentials = toBase64(
+    utf8(`${encodeURIComponent(config.clientId)}:${encodeURIComponent(config.clientSecret)}`),
+  )
 
   const toTokens = (
     body: TokenResponse,

@@ -1,9 +1,10 @@
-export type { ClaimsPolicy } from "./claims.js"
-export type { OAuthError } from "./errors.js"
-export type { AzureProviderConfig, AzureSession, OAuthAuthProvider, OAuthSession } from "./provider.js"
+export type { ClaimsPolicy } from "../../oauth/claims.js"
+export type { OAuthError } from "../../oauth/errors.js"
+export type { AzureProviderConfig, AzureSession, OAuthAuthProvider, OAuthSession } from "../../oauth/provider.js"
+export type { UpstreamTokens } from "../../oauth/records.js"
+export type { Lifetimes, OAuthProxyConfig } from "../../oauth/server.js"
+export type { UpstreamConfig } from "../../oauth/upstream.js"
 export { createAzureProvider, createOAuthProxyProvider } from "./provider.js"
-export type { UpstreamTokens } from "./records.js"
-export type { Lifetimes, OAuthProxyConfig } from "./server.js"
 export {
   createDiskStore,
   createEncryptedStore,
@@ -11,4 +12,3 @@ export {
   type DiskStoreOptions,
   type TokenStore,
 } from "./stores/index.js"
-export type { UpstreamConfig } from "./upstream.js"

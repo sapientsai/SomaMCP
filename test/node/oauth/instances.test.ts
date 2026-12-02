@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { createAuthorizationServer } from "../../../src/node/oauth/server.js"
 import { createDiskStore } from "../../../src/node/oauth/stores/disk.js"
-import { createMemoryStore } from "../../../src/node/oauth/stores/memory.js"
-import type { TokenStore } from "../../../src/node/oauth/stores/types.js"
+import { createMemoryStore } from "../../../src/oauth/stores/memory.js"
+import type { TokenStore } from "../../../src/oauth/stores/types.js"
 import {
   authorize,
   consentOf,

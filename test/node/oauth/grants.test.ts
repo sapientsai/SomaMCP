@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { readClaims } from "../../../src/node/oauth/jwt.js"
-import { secondsUntil } from "../../../src/node/oauth/records.js"
-import { createMemoryStore } from "../../../src/node/oauth/stores/memory.js"
-import type { TokenStore } from "../../../src/node/oauth/stores/types.js"
+import { readClaims } from "../../../src/oauth/jwt.js"
+import { secondsUntil } from "../../../src/oauth/records.js"
+import { createMemoryStore } from "../../../src/oauth/stores/memory.js"
+import type { TokenStore } from "../../../src/oauth/stores/types.js"
 import {
   authorize,
   AUTHORIZE,
@@ -821,7 +821,7 @@ describe("authenticating to the provider's token endpoint", () => {
       upstream: {
         authorizationEndpoint: "https://login.example/authorize",
         clientId: "id with space",
-        clientSecret: "s3cr3t:&=~",
+        clientSecret: "s3cr3t:&=~é",
         name: "Example",
         tokenEndpoint: TOKEN,
       },
@@ -829,7 +829,7 @@ describe("authenticating to the provider's token endpoint", () => {
     const request = await firstRequest(provider, server)
     expect(request?.url).toBe(TOKEN)
     expect(request?.headers.get("authorization")).toBe(
-      `Basic ${Buffer.from(`${encodeURIComponent("id with space")}:${encodeURIComponent("s3cr3t:&=~")}`).toString("base64")}`,
+      `Basic ${Buffer.from(`${encodeURIComponent("id with space")}:${encodeURIComponent("s3cr3t:&=~é")}`).toString("base64")}`,
     )
     expect(request?.body.has("client_secret")).toBe(false)
   })

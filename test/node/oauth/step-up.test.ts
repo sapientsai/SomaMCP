@@ -2,7 +2,7 @@ import { Client, StreamableHTTPClientTransport, UnauthorizedError } from "@model
 import { describe, expect, it } from "vitest"
 
 import { createAzureProvider, createMemoryStore, createServer } from "../../../src/node/index.js"
-import { createJwtSigner } from "../../../src/node/oauth/jwt.js"
+import { createJwtSigner } from "../../../src/oauth/jwt.js"
 import { createEncryptedStore } from "../../../src/node/oauth/stores/encrypted.js"
 import { quiet } from "./harness.js"
 
@@ -21,7 +21,12 @@ const signedIn = async (granted: ReadonlyArray<string>) => {
     scopes: ["openid", "offline_access", "User.Read", "Mail.Send"],
     tokenStorage: store,
   })
-  const jwt = createJwtSigner(BASE, "j").issue({ clientId: "c", lifetime: 3600, scope: [...granted], use: "access" })
+  const jwt = await createJwtSigner(BASE, "j").issue({
+    clientId: "c",
+    lifetime: 3600,
+    scope: [...granted],
+    use: "access",
+  })
   const now = new Date()
   const encrypted = createEncryptedStore(store, "k", quiet)
   await encrypted.save(`mapping:${jwt.jti}`, {

@@ -47,6 +47,6 @@ fastmcp 4.22.10 reads, refreshes and redeems what somamcp's OAuth server wrote, 
 DiskStore, which a rolling deploy or a rollback depends on. It also compares the status, headers
 and error codes of a real FastMCP server's `/oauth/*` responses with somamcp's, listing the places
 somamcp differs on purpose. fastmcp is not a somamcp dependency, so this runs by hand after a
-change to `src/node/oauth/`:
+change to `src/oauth/` or `src/node/oauth/`:
 
     pnpm build && node test/fixtures/fastmcp-4.22.10-oauth/xcheck.mjs dist/node/index.js <fastmcp-4.22.10 dist dir>

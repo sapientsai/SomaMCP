@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
-import { narrowScope, splitScope } from "../../../src/node/oauth/scopes.js"
-import { usableAs } from "../../../src/node/oauth/jwt.js"
+import { narrowScope, splitScope } from "../../../src/oauth/scopes.js"
+import { usableAs } from "../../../src/oauth/jwt.js"
 
 describe("narrowScope", () => {
   const allowed = ["openid", "offline_access", "User.Read", "Mail.Read", "Mail.Send"]

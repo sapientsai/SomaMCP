@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from "vitest"
 const SCRIPT = fileURLToPath(new URL("../../scripts/check-worker-bundle.mjs", import.meta.url))
 const run = promisify(execFile)
 
-/** A minimal dist: five worker entries and somamcp/node over one shared core chunk. */
+/** A minimal dist: six worker entries and somamcp/node over one shared core chunk. */
 const CLEAN: Record<string, string> = {
   "backend/index.js": 'export { b } from "../core.js"\n',
   "core.js":
@@ -24,6 +24,7 @@ const CLEAN: Record<string, string> = {
   "index.js": 'import { b } from "./core.js"\nexport { b }\n',
   "node/index.js":
     'import { readFile } from "node:fs/promises"\nexport * from "../index.js"\nexport * from "../gateway/index.js"\nexport { readFile }\n',
+  "oauth/index.js": 'import { b } from "../core.js"\nexport { b }\n',
   "otel/index.js": 'import { trace } from "@opentelemetry/api"\nimport { b } from "../core.js"\nexport { b, trace }\n',
 }
 
@@ -83,6 +84,7 @@ describe("check-worker-bundle", () => {
     ["the main entry", "index.js"],
     ["somamcp/backend", "backend/index.js"],
     ["somamcp/otel", "otel/index.js"],
+    ["somamcp/oauth", "oauth/index.js"],
     ["a chunk they share", "core.js"],
   ])("fails the MCP client reaching %s, so a server without gateways never bundles it", async (_label, file) => {
     const { code, output } = await check({ [file]: `import "@modelcontextprotocol/client"\n${CLEAN[file]}` })
@@ -108,6 +110,12 @@ describe("check-worker-bundle", () => {
     const { code, output } = await check({ "otel/index.js": `${CLEAN["otel/index.js"]}import "node:fs"\n` })
     expect(code).toBe(1)
     expect(output).toContain('imports Node-only "node:fs"')
+  })
+
+  it("fails Node-only code reaching somamcp/oauth", async () => {
+    const { code, output } = await check({ "oauth/index.js": `${CLEAN["oauth/index.js"]}import "node:crypto"\n` })
+    expect(code).toBe(1)
+    expect(output).toContain('imports Node-only "node:crypto"')
   })
 
   it("ignores guarded and commented uses", async () => {

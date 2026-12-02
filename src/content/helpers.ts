@@ -1,6 +1,7 @@
 import { Option } from "functype"
 
 import type { AudioContent, ImageContent } from "../types/core.js"
+import { toBase64 } from "../utils/bytes.js"
 
 /** Raw bytes (a Node `Buffer` is one), or a URL to fetch them from. */
 export type ContentInput = { buffer: Uint8Array } | { url: string }
@@ -35,18 +36,6 @@ const extensionOf = (source: string): string => {
   const dot = path.lastIndexOf(".")
   return dot > path.lastIndexOf("/") + 1 ? path.slice(dot).toLowerCase() : ""
 }
-
-// String.fromCharCode takes its bytes as arguments, so convert in slices that stay
-// well under the engines' argument limits.
-const BASE64_CHUNK = 0x8000
-
-/** Base64 without `Buffer`, so it runs on Workers. */
-const toBase64 = (bytes: Uint8Array): string =>
-  btoa(
-    Array.from({ length: Math.ceil(bytes.length / BASE64_CHUNK) }, (_, i) =>
-      String.fromCharCode(...bytes.subarray(i * BASE64_CHUNK, (i + 1) * BASE64_CHUNK)),
-    ).join(""),
-  )
 
 const mimeOf = (source: Option<string>, mimeMap: Record<string, string>, fallback: string): string =>
   source.flatMap((s) => Option(mimeMap[extensionOf(s)])).getOrElse(() => fallback)

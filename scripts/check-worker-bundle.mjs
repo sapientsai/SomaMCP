@@ -19,7 +19,14 @@ import { init, parse } from "es-module-lexer"
 
 // The directory to check; defaults to the build output. Tests pass a fixture.
 const DIST = process.argv[2] ?? "dist"
-const WORKER_ENTRIES = ["index.js", "edge.js", "backend/index.js", "otel/index.js", "gateway/index.js"]
+const WORKER_ENTRIES = [
+  "index.js",
+  "edge.js",
+  "backend/index.js",
+  "otel/index.js",
+  "gateway/index.js",
+  "oauth/index.js",
+]
 // The MCP client: only somamcp/gateway and somamcp/node may load it, so a server without
 // gateways never bundles it.
 const GATEWAY_CLIENT = "@modelcontextprotocol/client"

@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { z } from "zod"
 
 import { type AzureSession, createAzureProvider, createMemoryStore, createServer } from "../../../src/node/index.js"
-import { mcpChallenge } from "../../../src/node/oauth/http.js"
-import type { OAuthAuthProvider } from "../../../src/node/oauth/provider.js"
+import { mcpChallenge } from "../../../src/oauth/http.js"
+import type { OAuthAuthProvider } from "../../../src/oauth/provider.js"
 import { UserError } from "../../../src/types/core.js"
 import { rawRequest } from "../../backend/sdk-clients.js"
 import { CALLBACK, createFakeProvider, type FakeProvider, json, pkcePair, quiet, upstreamTokens } from "./harness.js"
@@ -434,6 +434,49 @@ describe("the token endpoint's client credentials", () => {
       ),
     )
     expect(await res.json()).toMatchObject({ error: "invalid_grant" })
+  })
+
+  it("reads a Basic header that isn't base64 as no credentials, without throwing", async () => {
+    const env = setup()
+    const { client } = await signIn(env)
+    // With no usable Basic header, the body's client id is the one checked.
+    const res = await env.request(
+      "/oauth/token",
+      form(
+        { client_id: client.client_id, code: "nope", grant_type: "authorization_code" },
+        { authorization: "Basic !!!" },
+      ),
+    )
+    expect(await res.json()).toMatchObject({ error: "invalid_grant" })
+  })
+
+  it("decodes a Basic id and secret that hold UTF-8", async () => {
+    const env = setup()
+    const { client } = await signIn(env)
+    const res = await env.request(
+      "/oauth/token",
+      form(
+        { code: "nope", grant_type: "authorization_code" },
+        { authorization: `Basic ${Buffer.from(`${client.client_id}:sécret`).toString("base64")}` },
+      ),
+    )
+    expect(await res.json()).toMatchObject({ error: "invalid_grant" })
+  })
+
+  it("decodes a Basic header in the base64url alphabet, as Node's Buffer did", async () => {
+    const env = setup()
+    const { client } = await signIn(env)
+    const encoded = Buffer.from(`${client.client_id}:?>?>?>`).toString("base64url")
+    expect(encoded).toMatch(/[-_]/)
+    const res = await env.request(
+      "/oauth/token",
+      form({ code: "nope", grant_type: "authorization_code" }, { authorization: `Basic ${encoded}` }),
+    )
+    expect(await res.json()).toMatchObject({ error: "invalid_grant" })
+  })
+
+  it("refuses an empty jwtSigningKey when created, which Web Crypto can't sign with", () => {
+    expect(() => azure(createFakeProvider(), { jwtSigningKey: "" })).toThrow("jwtSigningKey is empty")
   })
 })
 

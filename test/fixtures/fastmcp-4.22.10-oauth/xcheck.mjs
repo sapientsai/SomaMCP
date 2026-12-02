@@ -1,7 +1,7 @@
 // Cross-check: somamcp/node's OAuth server writes, fastmcp 4.22.10 reads, and back, over shared
 // DiskStore directories. It is the guard for the write side: oauth-compat.test.ts proves that
 // what FastMCP wrote reads here, and this proves that what we write, FastMCP reads, which a
-// rolling deploy (or a rollback to FastMCP) depends on. Run it after changing src/node/oauth/:
+// rolling deploy (or a rollback to FastMCP) depends on. Run it after changing src/oauth/ or src/node/oauth/:
 //
 //   pnpm build && node test/fixtures/fastmcp-4.22.10-oauth/xcheck.mjs dist/node/index.js <fastmcp-4.22.10 dist dir>
 //

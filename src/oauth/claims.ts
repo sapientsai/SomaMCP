@@ -2,7 +2,7 @@
 // client can read, say, the user's name without calling the provider.
 import { List, Option, Try } from "functype"
 
-import type { Logger } from "../../types/server.js"
+import type { Logger } from "../types/server.js"
 import { readClaims } from "./jwt.js"
 
 /**
