@@ -52,11 +52,26 @@ describe("somamcp/oauth", () => {
     expect(() => createOAuthProxyProvider({ ...config, ...change } as typeof config)).toThrow(message)
   })
 
+  it("gives the key hint only when a key is the problem", () => {
+    expect(() =>
+      createOAuthProxyProvider({ ...config, store: { ...createMemoryStore(), take: undefined } } as never),
+    ).not.toThrow("openssl")
+    expect(() => createOAuthProxyProvider({ ...config, jwtSigningKey: "short" })).toThrow("openssl rand -base64 32")
+  })
+
   it("names tokenStorage for the Azure provider, and allows encryptionKey: false", () => {
     const { store: _store, upstream: _upstream, ...shared } = config
     expect(() =>
       createAzureProvider({ ...shared, clientId: "c", clientSecret: "s", tokenStorage: undefined } as never),
     ).toThrow("tokenStorage is required")
+    expect(() =>
+      createAzureProvider({
+        ...shared,
+        clientId: "c",
+        clientSecret: "s",
+        tokenStorage: { ...createMemoryStore(), take: undefined },
+      } as never),
+    ).toThrow("tokenStorage must implement take, as one atomic operation.")
     expect(() => createOAuthProxyProvider({ ...config, encryptionKey: false })).not.toThrow()
   })
 })
