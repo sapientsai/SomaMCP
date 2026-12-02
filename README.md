@@ -386,7 +386,11 @@ Not supported: client ID metadata documents, passthrough mode (handing clients t
 ```typescript
 import { env } from "cloudflare:workers"
 import { createServer } from "somamcp"
-import { createAzureProvider, createMemoryStore } from "somamcp/oauth"
+import { createDurableObjectStore } from "somamcp/cloudflare"
+import { createAzureProvider } from "somamcp/oauth"
+
+// The store's Durable Object class: export it, and bind it in wrangler (below).
+export { OAuthStoreObject } from "somamcp/cloudflare"
 
 // Built at module scope: the provider makes no random value and starts no timer until a request.
 const server = createServer({
@@ -398,7 +402,7 @@ const server = createServer({
     jwtSigningKey: env.JWT_SIGNING_KEY,
     scopes: ["openid", "profile", "offline_access", "User.Read"],
     tenantId: env.AZURE_TENANT_ID,
-    tokenStorage: createMemoryStore(),
+    tokenStorage: createDurableObjectStore({ namespace: env.OAUTH_STORE }),
   }),
   name: "graph",
   version: "1.0.0",
@@ -407,7 +411,25 @@ const server = createServer({
 export default { fetch: (request: Request) => server.fetch(request) }
 ```
 
-**Not ready for production on its own.** Its only store is `createMemoryStore`, which lives in one isolate: a sign-in that lands on another isolate, or survives a restart, is lost. A Durable Object store, shared by every isolate, is the next step ([#108](https://github.com/sapientsai/SomaMCP/issues/108)). Any `TokenStore` you write works meanwhile. Its `take` is required and must be one atomic operation, because codes and refresh tokens are used once and a Worker runs many isolates at once.
+```toml
+# wrangler.toml
+[[durable_objects.bindings]]
+name = "OAUTH_STORE"
+class_name = "OAuthStoreObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["OAuthStoreObject"]
+```
+
+**The store.** `createDurableObjectStore` (`somamcp/cloudflare`) keeps records in a SQLite-backed Durable Object, shared by every isolate of every Worker bound to it. `take` is one `DELETE ... RETURNING` inside the object, so a code or refresh token is used once. Expired records are hidden on read and deleted by the object's alarm. Options:
+
+- **`shards`** spreads records over that many objects by a hash of the key (default 1). Each object runs one call at a time, so a busy server may want more. Changing it later moves keys, which signs everyone out.
+- **`name`** names the objects (default `"somamcp-oauth"`), so two servers can share one binding.
+
+`createMemoryStore` lives in one isolate, so on Workers it suits tests only: a sign-in that lands on another isolate is lost. On other runtimes, any `TokenStore` works whose `take` is one atomic operation: Redis `GETDEL`, Postgres `DELETE ... RETURNING`, DynamoDB `DeleteItem` returning the old item, or a Deno KV atomic check-and-delete.
+
+**One known gap.** A refresh takes the old refresh token, calls the provider, and then saves the new grant. If the Worker is cancelled between those steps, the user must sign in again. How often that happens on Workers is not yet measured ([#108](https://github.com/sapientsai/SomaMCP/issues/108)).
 
 ## Content-Array Tool Returns
 
@@ -657,15 +679,16 @@ await server.start({
 
 ## Entry Points
 
-| Import            | Runs on                  | `createServer` defaults to | Adds                                                                                       |
-| ----------------- | ------------------------ | -------------------------- | ------------------------------------------------------------------------------------------ |
-| `somamcp`         | Workers, Deno, Bun, Node | `createSdkBackend`         | —                                                                                          |
-| `somamcp/node`    | Node (and Bun)           | `createNodeBackend`        | `start()` on a port or stdio, `createJsonFileTelemetry`, `{ path }` in the content helpers |
-| `somamcp/backend` | anywhere                 | —                          | `createSdkBackend` and the backend types, for writing or wrapping a backend                |
-| `somamcp/otel`    | anywhere                 | —                          | `createOtelTracer` and `otelContextFrom`. Needs the optional peer `@opentelemetry/api`.    |
-| `somamcp/gateway` | anywhere                 | —                          | `createGatewayManager` and `createGateway`, with the MCP client they need. See Gateways.   |
-| `somamcp/oauth`   | anywhere                 | —                          | The OAuth server on web standards. See OAuth server on Workers.                            |
-| `somamcp/edge`    | anywhere                 | `createSdkBackend`         | Nothing: an alias of `somamcp` kept through 2.x so 1.x imports resolve. Removed in 3.0.    |
+| Import               | Runs on                  | `createServer` defaults to | Adds                                                                                       |
+| -------------------- | ------------------------ | -------------------------- | ------------------------------------------------------------------------------------------ |
+| `somamcp`            | Workers, Deno, Bun, Node | `createSdkBackend`         | —                                                                                          |
+| `somamcp/node`       | Node (and Bun)           | `createNodeBackend`        | `start()` on a port or stdio, `createJsonFileTelemetry`, `{ path }` in the content helpers |
+| `somamcp/backend`    | anywhere                 | —                          | `createSdkBackend` and the backend types, for writing or wrapping a backend                |
+| `somamcp/otel`       | anywhere                 | —                          | `createOtelTracer` and `otelContextFrom`. Needs the optional peer `@opentelemetry/api`.    |
+| `somamcp/gateway`    | anywhere                 | —                          | `createGatewayManager` and `createGateway`, with the MCP client they need. See Gateways.   |
+| `somamcp/oauth`      | anywhere                 | —                          | The OAuth server on web standards. See OAuth server on Workers.                            |
+| `somamcp/cloudflare` | Cloudflare Workers       | —                          | `createDurableObjectStore` and `OAuthStoreObject`, the OAuth server's store on Workers.    |
+| `somamcp/edge`       | anywhere                 | `createSdkBackend`         | Nothing: an alias of `somamcp` kept through 2.x so 1.x imports resolve. Removed in 3.0.    |
 
 `somamcp/node` re-exports everything in `somamcp` and shares its modules rather than copying them, so values such as `UserError` are the same whichever entry you import them from. `pnpm validate` fails if Node-only code reaches anything `somamcp` loads, or if the core is emitted twice. It also runs the main entry inside `workerd`, Cloudflare's Workers runtime, without `nodejs_compat`, with both protocol eras, auth, content helpers, errors and resources (`test/workers/`).
 
@@ -816,6 +839,11 @@ somamcp 2.0 drops FastMCP. If you need FastMCP, stay on somamcp `^1.5`, which ha
 
 - `createAzureProvider`, `createOAuthProxyProvider`, `createMemoryStore`
 - Types: as `somamcp/node`'s, with `store` (`tokenStorage`), `jwtSigningKey` and `encryptionKey` required, `TokenStore`'s `take` required, and without `DiskStoreOptions`
+
+**OAuth store on Workers** (`somamcp/cloudflare`)
+
+- `createDurableObjectStore`, `OAuthStoreObject`
+- Types: `DurableObjectStoreOptions`, `OAuthStoreNamespace`, `OAuthStoreStub`
 
 **Content helpers**
 

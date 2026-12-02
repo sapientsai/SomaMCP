@@ -1,0 +1,94 @@
+// A Worker with the OAuth server on the Durable Object store, for durable-store.test.ts. The
+// provider and store are built at module scope, as a real Worker does. Host store.test runs
+// raw store operations, so the test can check the store itself.
+import { env } from "cloudflare:workers"
+import { z } from "zod"
+
+import { createDurableObjectStore, type OAuthStoreNamespace, OAuthStoreObject } from "../../src/cloudflare/index.js"
+import { createServer } from "../../src/index.js"
+import { createOAuthProxyProvider } from "../../src/oauth/index.js"
+
+/** The store's object, plus a row count so the test can see what a sweep removed. */
+export class TestStoreObject extends OAuthStoreObject {
+  rows(): number {
+    return Number(this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM records").toArray()[0]?.n ?? 0)
+  }
+}
+
+const namespace = env.OAUTH_STORE as OAuthStoreNamespace
+
+const store = createDurableObjectStore({ namespace })
+const sharded = createDurableObjectStore({ name: "sharded", namespace, shards: 4 })
+
+const upstream = async (_url: string, init: RequestInit): Promise<Response> => {
+  const refreshed = new URLSearchParams(String(init.body)).get("grant_type") === "refresh_token"
+  return Response.json({
+    access_token: refreshed ? "upstream-2" : "upstream-1",
+    expires_in: 3600,
+    refresh_token: refreshed ? "upstream-refresh-2" : "upstream-refresh-1",
+    token_type: "Bearer",
+  })
+}
+
+const server = createServer({
+  auth: createOAuthProxyProvider({
+    allowedRedirectUriPatterns: ["https://claude.ai/*"],
+    baseUrl: "https://mcp.test",
+    encryptionKey: "an-encryption-key-of-32-characters!",
+    fetch: upstream,
+    jwtSigningKey: "a-signing-key-of-at-least-32-characters",
+    logger: { error: () => {}, warn: () => {} },
+    scopes: ["offline_access", "User.Read"],
+    store,
+    upstream: {
+      authorizationEndpoint: "https://login.example/authorize",
+      clientId: "upstream-client",
+      clientSecret: "upstream-secret",
+      name: "Example",
+      tokenEndpoint: "https://login.example/token",
+    },
+  }),
+  enableDashboard: false,
+  name: "store-worker",
+  version: "1.0.0",
+})
+
+server.addTool({
+  execute: async (_args, context) => `upstream: ${context.session?.accessToken ?? "none"}`,
+  name: "whoami",
+  parameters: z.object({}),
+})
+
+type Op = { op: string; key?: string; value?: unknown; ttl?: number; sharded?: boolean }
+
+const runOp = async ({ op, key = "", value, ttl, sharded: useShards }: Op): Promise<unknown> => {
+  const target = useShards ? sharded : store
+  switch (op) {
+    case "save":
+      return target.save(key, value, ttl)
+    case "get":
+      return target.get(key)
+    case "take":
+      return target.take(key)
+    case "delete":
+      return target.delete(key)
+    case "cleanup":
+      return target.cleanup()
+    case "rows":
+      return (
+        namespace.get(namespace.idFromName("somamcp-oauth/0") as never) as unknown as { rows: () => Promise<number> }
+      ).rows()
+    default:
+      throw new Error(`unknown op ${op}`)
+  }
+}
+
+export { OAuthStoreObject }
+
+export default {
+  fetch: async (request: Request): Promise<Response> => {
+    if (new URL(request.url).host !== "store.test") return server.fetch(request)
+    const result = await runOp((await request.json()) as Op)
+    return Response.json({ result: result ?? null })
+  },
+}

@@ -11,6 +11,8 @@ const SRC = fileURLToPath(new URL("../../src", import.meta.url))
 export const bundleWorker = async (entry: string): Promise<string> => {
   const result = await build({
     alias: { "@": SRC },
+    // workerd provides these itself.
+    external: ["cloudflare:*"],
     bundle: true,
     // What wrangler resolves for a Worker: the SDK's _shims export picks its workerd stub.
     conditions: ["workerd", "worker", "browser"],

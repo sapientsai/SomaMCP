@@ -13,6 +13,7 @@ export default defineConfig({
   dts: true,
   entry: {
     "backend/index": "src/backend/index.ts",
+    "cloudflare/index": "src/cloudflare/index.ts",
     edge: "src/edge.ts",
     "gateway/index": "src/gateway/index.ts",
     index: "src/index.ts",
@@ -23,6 +24,7 @@ export default defineConfig({
   deps: {
     neverBundle: [
       /^node:/,
+      /^cloudflare:/,
       "hono",
       /^hono\//,
       "@hono/node-server",
