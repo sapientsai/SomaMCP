@@ -43,6 +43,11 @@ describe("somamcp/oauth", () => {
     ["no store", { store: undefined }, "store is required"],
     ["a short signing key", { jwtSigningKey: "short" }, "jwtSigningKey must be at least 32 characters"],
     ["a short encryption key", { encryptionKey: "short" }, "encryptionKey must be at least 32 characters, or false"],
+    [
+      "a store without take",
+      { store: { ...createMemoryStore(), take: undefined } },
+      "store must implement take, as one atomic operation",
+    ],
   ])("refuses %s, at creation", (_label, change, message) => {
     expect(() => createOAuthProxyProvider({ ...config, ...change } as typeof config)).toThrow(message)
   })

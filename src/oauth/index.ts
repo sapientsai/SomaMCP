@@ -13,7 +13,7 @@ import {
 } from "./provider.js"
 import type { OAuthProxyConfig as NodeOAuthProxyConfig, Platform } from "./server.js"
 import { createKeyedStore, MIN_KEY_LENGTH } from "./stores/keyed.js"
-import type { TokenStore } from "./stores/types.js"
+import type { AtomicTokenStore } from "./stores/types.js"
 
 type Required = {
   /**
@@ -28,11 +28,11 @@ type Required = {
 
 /** `somamcp/node`'s config, with `store`, `jwtSigningKey` and `encryptionKey` required. */
 export type OAuthProxyConfig = Omit<NodeOAuthProxyConfig, "encryptionKey" | "jwtSigningKey" | "store"> &
-  Required & { store: TokenStore }
+  Required & { store: AtomicTokenStore }
 
 /** `somamcp/node`'s Azure config, with `tokenStorage`, `jwtSigningKey` and `encryptionKey` required. */
 export type AzureProviderConfig = Omit<NodeAzureProviderConfig, "encryptionKey" | "jwtSigningKey" | "tokenStorage"> &
-  Required & { tokenStorage: TokenStore }
+  Required & { tokenStorage: AtomicTokenStore }
 
 const portablePlatform: Platform = {
   background: None(),
@@ -48,7 +48,10 @@ const checkKeys = (config: Required, store: unknown, storeName: string): void =>
   const problems = [
     ...Option(store).fold(
       () => [`${storeName} is required`],
-      () => [],
+      (given) =>
+        typeof (given as { take?: unknown }).take === "function"
+          ? []
+          : [`${storeName} must implement take, as one atomic operation`],
     ),
     ...(typeof config.jwtSigningKey === "string" && config.jwtSigningKey.length >= MIN_KEY_LENGTH
       ? []
@@ -82,5 +85,6 @@ export type { AzureSession, OAuthAuthProvider, OAuthSession } from "./provider.j
 export type { UpstreamTokens } from "./records.js"
 export type { Lifetimes } from "./server.js"
 export { createMemoryStore } from "./stores/memory.js"
-export type { TokenStore } from "./stores/types.js"
+/** What `somamcp/oauth` keeps its records in: `take` is required, and must be atomic. */
+export type { AtomicTokenStore as TokenStore } from "./stores/types.js"
 export type { UpstreamConfig } from "./upstream.js"
