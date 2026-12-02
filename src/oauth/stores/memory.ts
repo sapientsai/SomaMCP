@@ -1,7 +1,7 @@
 import type { Option } from "functype"
 import { Map, Ref, Tuple } from "functype"
 
-import { CLEANUP_INTERVAL_MS, expiresAtFor, type TokenStore } from "./types.js"
+import { type AtomicTokenStore, CLEANUP_INTERVAL_MS, expiresAtFor } from "./types.js"
 
 type Slot = { expiresAt: number; value: unknown }
 
@@ -10,7 +10,7 @@ type Slot = { expiresAt: number; value: unknown }
  * isolate has its own. It runs no timer, so it can be made at a Worker's module scope: expired
  * entries are never returned, and are swept on a write at most once a minute.
  */
-export const createMemoryStore = (): TokenStore => {
+export const createMemoryStore = (): AtomicTokenStore => {
   const slots = Ref(Map.empty<string, Slot>())
   const lastSweep = Ref(0)
   const forget = (key: string): void => slots.set(slots.get().remove(key))

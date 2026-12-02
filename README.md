@@ -379,7 +379,7 @@ Not supported: client ID metadata documents, passthrough mode (handing clients t
 
 `somamcp/oauth` is the same OAuth server on web standards only, for Cloudflare Workers without `nodejs_compat`, and Deno and Bun. It exports `createOAuthProxyProvider`, `createAzureProvider` and a `createMemoryStore`, and takes the same options as `somamcp/node`, with three differences:
 
-- **`store` (`tokenStorage` for Azure), `jwtSigningKey` and `encryptionKey` are required.** A Worker can't generate keys or keep a store of its own outside a request, and its isolates share nothing, so per-isolate defaults would break sign-in. Each key must be a random string of at least 32 characters, such as `openssl rand -base64 32`, kept in a secret; `encryptionKey: false` stores values unencrypted. A missing store or a short key throws when the provider is created.
+- **`store` (`tokenStorage` for Azure), `jwtSigningKey` and `encryptionKey` are required,** and the store must implement `take`. A Worker can't generate keys or keep a store of its own outside a request, and its isolates share nothing, so per-isolate defaults would break sign-in. Each key must be a random string of at least 32 characters, such as `openssl rand -base64 32`, kept in a secret; `encryptionKey: false` stores values unencrypted. A missing store, a store without `take`, or a short key throws when the provider is created. A store typed as `somamcp/node`'s `TokenStore` won't type-check here even when it has `take`, because there `take` is optional; type it as `somamcp/oauth`'s `TokenStore`.
 - **Stored values use their own format, not FastMCP's.** It is AES-256-GCM under a key derived with HKDF, which doesn't stretch a weak key, hence the 32-character minimum. Each value is bound to its record, so one copied to another record doesn't open. A Worker has no FastMCP data to read. A value in FastMCP's format, or sealed with another key, reads as missing and is logged as such.
 - **Nothing runs on a timer.** The server starts no cleanup timer, and `createMemoryStore` sweeps expired entries on a write instead.
 
@@ -407,7 +407,7 @@ const server = createServer({
 export default { fetch: (request: Request) => server.fetch(request) }
 ```
 
-**Not ready for production on its own.** Its only store is `createMemoryStore`, which lives in one isolate: a sign-in that lands on another isolate, or survives a restart, is lost. A Durable Object store, shared by every isolate, is the next step ([#108](https://github.com/sapientsai/SomaMCP/issues/108)). Any `TokenStore` you write works meanwhile; codes and refresh tokens need its `take` to be atomic.
+**Not ready for production on its own.** Its only store is `createMemoryStore`, which lives in one isolate: a sign-in that lands on another isolate, or survives a restart, is lost. A Durable Object store, shared by every isolate, is the next step ([#108](https://github.com/sapientsai/SomaMCP/issues/108)). Any `TokenStore` you write works meanwhile. Its `take` is required and must be one atomic operation, because codes and refresh tokens are used once and a Worker runs many isolates at once.
 
 ## Content-Array Tool Returns
 
@@ -815,7 +815,7 @@ somamcp 2.0 drops FastMCP. If you need FastMCP, stay on somamcp `^1.5`, which ha
 **OAuth server** (`somamcp/oauth`)
 
 - `createAzureProvider`, `createOAuthProxyProvider`, `createMemoryStore`
-- Types: as `somamcp/node`'s, with `store` (`tokenStorage`), `jwtSigningKey` and `encryptionKey` required, and without `DiskStoreOptions`
+- Types: as `somamcp/node`'s, with `store` (`tokenStorage`), `jwtSigningKey` and `encryptionKey` required, `TokenStore`'s `take` required, and without `DiskStoreOptions`
 
 **Content helpers**
 

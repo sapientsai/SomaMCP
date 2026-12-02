@@ -19,6 +19,12 @@ export type TokenStore = {
   take?: (key: string) => Promise<unknown>
 }
 
+/**
+ * A store whose `take` is one atomic operation. `somamcp/oauth` requires it: Workers run many
+ * isolates at once, so a `get` then `delete` would let a code or refresh token be used twice.
+ */
+export type AtomicTokenStore = TokenStore & { take: (key: string) => Promise<unknown> }
+
 /** No expiry, as a timestamp. FastMCP's DiskStore writes the same value, so its files and ours agree. */
 export const NO_EXPIRY = Number.MAX_SAFE_INTEGER
 

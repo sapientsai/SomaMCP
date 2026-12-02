@@ -2,7 +2,7 @@
 // WinterTC runtimes. It can't generate keys or keep a store of its own there, so `store`,
 // `jwtSigningKey` and `encryptionKey` are required. Stored values use the `s1` format
 // (stores/keyed.ts), not FastMCP's: a Worker has no FastMCP data to read.
-import { None, Option } from "functype"
+import { List, None, Option } from "functype"
 
 import {
   type AzureProviderConfig as NodeAzureProviderConfig,
@@ -13,7 +13,7 @@ import {
 } from "./provider.js"
 import type { OAuthProxyConfig as NodeOAuthProxyConfig, Platform } from "./server.js"
 import { createKeyedStore, MIN_KEY_LENGTH } from "./stores/keyed.js"
-import type { TokenStore } from "./stores/types.js"
+import type { AtomicTokenStore } from "./stores/types.js"
 
 type Required = {
   /**
@@ -28,11 +28,11 @@ type Required = {
 
 /** `somamcp/node`'s config, with `store`, `jwtSigningKey` and `encryptionKey` required. */
 export type OAuthProxyConfig = Omit<NodeOAuthProxyConfig, "encryptionKey" | "jwtSigningKey" | "store"> &
-  Required & { store: TokenStore }
+  Required & { store: AtomicTokenStore }
 
 /** `somamcp/node`'s Azure config, with `tokenStorage`, `jwtSigningKey` and `encryptionKey` required. */
 export type AzureProviderConfig = Omit<NodeAzureProviderConfig, "encryptionKey" | "jwtSigningKey" | "tokenStorage"> &
-  Required & { tokenStorage: TokenStore }
+  Required & { tokenStorage: AtomicTokenStore }
 
 const portablePlatform: Platform = {
   background: None(),
@@ -44,12 +44,15 @@ const portablePlatform: Platform = {
  * @interop Refused when the provider is created: the factory has no other way to report a bad
  * config, and a short key would be accepted silently otherwise.
  */
-const checkKeys = (config: Required, store: unknown, storeName: string): void => {
-  const problems = [
-    ...Option(store).fold(
-      () => [`${storeName} is required`],
-      () => [],
-    ),
+const checkConfig = (config: Required, store: unknown, storeName: string): void => {
+  const storeProblems = Option(store).fold(
+    () => [`${storeName} is required`],
+    (given) =>
+      typeof (given as { take?: unknown }).take === "function"
+        ? []
+        : [`${storeName} must implement take, as one atomic operation`],
+  )
+  const keyProblems = List.of<string>(
     ...(typeof config.jwtSigningKey === "string" && config.jwtSigningKey.length >= MIN_KEY_LENGTH
       ? []
       : [`jwtSigningKey must be at least ${MIN_KEY_LENGTH} characters`]),
@@ -57,22 +60,21 @@ const checkKeys = (config: Required, store: unknown, storeName: string): void =>
     (typeof config.encryptionKey === "string" && config.encryptionKey.length >= MIN_KEY_LENGTH)
       ? []
       : [`encryptionKey must be at least ${MIN_KEY_LENGTH} characters, or false`]),
-  ]
-  if (problems.length > 0)
-    throw new Error(
-      `[somamcp/oauth] ${problems.join("; ")}. Generate a key with \`openssl rand -base64 32\` and keep it in a secret.`,
-    )
+  ).toArray()
+  const hint = keyProblems.length > 0 ? " Generate a key with `openssl rand -base64 32` and keep it in a secret." : ""
+  const problems = storeProblems.concat(keyProblems)
+  if (problems.length > 0) throw new Error(`[somamcp/oauth] ${problems.join("; ")}.${hint}`)
 }
 
 /** An OAuth server in front of any upstream OAuth 2.0 provider. */
 export const createOAuthProxyProvider = (config: OAuthProxyConfig): OAuthAuthProvider => {
-  checkKeys(config, config.store, "store")
+  checkConfig(config, config.store, "store")
   return createProxy(config, portablePlatform)
 }
 
 /** Sign-in with Microsoft Entra ID (`login.microsoftonline.com/{tenant}/oauth2/v2.0`). */
 export const createAzureProvider = (config: AzureProviderConfig): OAuthAuthProvider<AzureSession> => {
-  checkKeys(config, config.tokenStorage, "tokenStorage")
+  checkConfig(config, config.tokenStorage, "tokenStorage")
   return createAzure(config, portablePlatform)
 }
 
@@ -82,5 +84,6 @@ export type { AzureSession, OAuthAuthProvider, OAuthSession } from "./provider.j
 export type { UpstreamTokens } from "./records.js"
 export type { Lifetimes } from "./server.js"
 export { createMemoryStore } from "./stores/memory.js"
-export type { TokenStore } from "./stores/types.js"
+/** What `somamcp/oauth` keeps its records in: `take` is required, and must be atomic. */
+export type { AtomicTokenStore, AtomicTokenStore as TokenStore } from "./stores/types.js"
 export type { UpstreamConfig } from "./upstream.js"

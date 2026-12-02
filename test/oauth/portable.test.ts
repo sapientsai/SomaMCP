@@ -43,8 +43,20 @@ describe("somamcp/oauth", () => {
     ["no store", { store: undefined }, "store is required"],
     ["a short signing key", { jwtSigningKey: "short" }, "jwtSigningKey must be at least 32 characters"],
     ["a short encryption key", { encryptionKey: "short" }, "encryptionKey must be at least 32 characters, or false"],
+    [
+      "a store without take",
+      { store: { ...createMemoryStore(), take: undefined } },
+      "store must implement take, as one atomic operation",
+    ],
   ])("refuses %s, at creation", (_label, change, message) => {
     expect(() => createOAuthProxyProvider({ ...config, ...change } as typeof config)).toThrow(message)
+  })
+
+  it("gives the key hint only when a key is the problem", () => {
+    expect(() =>
+      createOAuthProxyProvider({ ...config, store: { ...createMemoryStore(), take: undefined } } as never),
+    ).not.toThrow("openssl")
+    expect(() => createOAuthProxyProvider({ ...config, jwtSigningKey: "short" })).toThrow("openssl rand -base64 32")
   })
 
   it("names tokenStorage for the Azure provider, and allows encryptionKey: false", () => {
@@ -52,6 +64,14 @@ describe("somamcp/oauth", () => {
     expect(() =>
       createAzureProvider({ ...shared, clientId: "c", clientSecret: "s", tokenStorage: undefined } as never),
     ).toThrow("tokenStorage is required")
+    expect(() =>
+      createAzureProvider({
+        ...shared,
+        clientId: "c",
+        clientSecret: "s",
+        tokenStorage: { ...createMemoryStore(), take: undefined },
+      } as never),
+    ).toThrow("tokenStorage must implement take, as one atomic operation.")
     expect(() => createOAuthProxyProvider({ ...config, encryptionKey: false })).not.toThrow()
   })
 })
