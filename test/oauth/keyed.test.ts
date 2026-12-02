@@ -10,8 +10,11 @@ import { createMemoryStore } from "../../src/oauth/stores/memory.js"
 const SECRET = "k".repeat(32)
 const SALT = "somamcp/oauth/store"
 
-/** Sealed by Node with this secret and a fixed IV, holding {"pinned":true}. Never change it. */
-const PINNED = "s1.82ab39e6.BwcHBwcHBwcHBwcH.GNEgaQveLAIkjcIeBW78FvXXBdseLW8srgXpOptvaQ"
+/**
+ * Sealed by Node with this secret, a fixed IV and the record name "k" as additional data,
+ * holding {"pinned":true}. Never change it.
+ */
+const PINNED = "s1.82ab39e6.BwcHBwcHBwcHBwcH.GNEgaQveLAIkjcIeBW78irLGUGeUDedhvpESNslm-w"
 
 const setup = (secret = SECRET) => {
   const inner = createMemoryStore()
@@ -45,9 +48,17 @@ describe("the s1 store format", () => {
       Buffer.from(hkdfSync("sha256", SECRET, SALT, "aes-256-gcm", 32)),
       Buffer.from(iv, "base64url"),
     )
+    decipher.setAAD(Buffer.from("k"))
     decipher.setAuthTag(bytes.subarray(bytes.length - 16))
     const plaintext = Buffer.concat([decipher.update(bytes.subarray(0, bytes.length - 16)), decipher.final()])
     expect(JSON.parse(plaintext.toString("utf8"))).toEqual({ b: 2 })
+  })
+
+  it("binds a value to its record, so one copied to another record doesn't open", async () => {
+    const { inner, store, errors } = setup()
+    await inner.save("other", PINNED)
+    expect(await store.get("other")).toBeUndefined()
+    expect(errors[0]).toContain("could not decrypt other:")
   })
 
   it("uses a fresh IV for every value", async () => {
@@ -75,9 +86,17 @@ describe("the s1 store format", () => {
     const { inner, store, errors } = setup()
     const [format, id, iv, body] = PINNED.split(".") as [string, string, string, string]
     const flipped = `${body.slice(0, -1)}${body.endsWith("A") ? "B" : "A"}`
-    for (const value of [`${format}.${id}.${iv}.${flipped}`, "s1.x", "s2.a.b.c", 42])
+    const malformed = [
+      `${format}.${id}.${iv}.${flipped}`,
+      `s1.${id}.!!!.AAAA`,
+      `s1.${id}.${iv}.***`,
+      "s1.x",
+      "s2.a.b.c",
+      42,
+    ]
+    for (const value of malformed)
       await inner.save("k", value).then(async () => expect(await store.get("k")).toBeUndefined())
-    expect(errors).toHaveLength(4)
+    expect(errors).toHaveLength(malformed.length)
   })
 
   it("takes a value once", async () => {

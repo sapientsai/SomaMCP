@@ -9,7 +9,7 @@ import type { AuthChallenge, AuthRoute, ScopeChallenge } from "../types/auth.js"
 import { UserError } from "../types/core.js"
 import type { Logger } from "../types/server.js"
 import { readBoundedText } from "../utils/body.js"
-import { fromBase64, fromUtf8 } from "../utils/bytes.js"
+import { fromBase64Url, fromUtf8 } from "../utils/bytes.js"
 import type { BrowserStep } from "./authorization.js"
 import { type OAuthError, toWireError, wireErrorBody } from "./errors.js"
 import { consentPage, errorPage, PAGE_SECURITY_HEADERS } from "./pages.js"
@@ -113,11 +113,11 @@ const splitCredentials = (decoded: string): { id: string; secret: string } => {
   return { id: formDecode(decoded.slice(0, at)), secret: formDecode(decoded.slice(at + 1)) }
 }
 
-/** Client credentials from `Authorization: Basic`. */
+/** Client credentials from `Authorization: Basic`. Either base64 alphabet, as Node's `Buffer` read. */
 const basicCredentials = (header: Option<string>): Option<{ id: string; secret: string }> =>
   header
     .flatMap((value) => Option(/^Basic\s+(\S+)$/i.exec(value)?.[1]))
-    .flatMap((encoded) => Try(() => fromUtf8(fromBase64(encoded))).toOption())
+    .flatMap((encoded) => Try(() => fromUtf8(fromBase64Url(encoded))).toOption())
     .filter((decoded) => decoded.includes(":"))
     .map(splitCredentials)
 

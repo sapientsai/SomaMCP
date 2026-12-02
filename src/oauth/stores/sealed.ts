@@ -4,10 +4,14 @@ import { Left, Try } from "functype"
 import type { Logger } from "../../types/server.js"
 import type { TokenStore } from "./types.js"
 
-/** Turns a value's JSON into ciphertext and back. `open` says why a value doesn't open. */
+/**
+ * Turns a value's JSON into ciphertext and back. `open` says why a value doesn't open. `name`
+ * is the record's key, which a sealer may bind into the ciphertext so a value can't be moved
+ * to another record.
+ */
 export type Sealer = {
-  readonly open: (sealed: string) => Promise<Either<string, string>>
-  readonly seal: (plaintext: string) => Promise<string>
+  readonly open: (sealed: string, name: string) => Promise<Either<string, string>>
+  readonly seal: (plaintext: string, name: string) => Promise<string>
 }
 
 /** Why a value doesn't open, when a sealer can say no more. */
@@ -33,7 +37,7 @@ export const isEncryptedStore = (store: TokenStore): boolean =>
 export const createSealedStore = (inner: TokenStore, sealer: Sealer, logger: Pick<Logger, "error">): TokenStore => {
   const reveal = async (name: string, stored: unknown): Promise<unknown> => {
     if (stored === null || stored === undefined) return undefined
-    const opened = typeof stored === "string" ? await sealer.open(stored) : Left<string, string>(CORRUPT)
+    const opened = typeof stored === "string" ? await sealer.open(stored, name) : Left<string, string>(CORRUPT)
     return opened
       .flatMap((json) => Try(() => JSON.parse(json) as unknown).toEither(CORRUPT))
       .fold(
@@ -51,7 +55,7 @@ export const createSealedStore = (inner: TokenStore, sealer: Sealer, logger: Pic
     close: () => inner.close?.(),
     delete: (name) => inner.delete(name),
     get: async (name) => reveal(name, await inner.get(name)),
-    save: async (name, value, ttl) => inner.save(name, await sealer.seal(JSON.stringify(value)), ttl),
+    save: async (name, value, ttl) => inner.save(name, await sealer.seal(JSON.stringify(value), name), ttl),
     take: async (name) => {
       if (inner.take) return reveal(name, await inner.take(name))
       const value = await reveal(name, await inner.get(name))

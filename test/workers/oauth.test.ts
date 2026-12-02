@@ -131,6 +131,17 @@ describe("somamcp/oauth in workerd (no nodejs_compat)", () => {
     expect(await replayed.json()).toMatchObject({ error: "invalid_grant" })
   })
 
+  it("builds the Azure provider at module scope, and serves its metadata", async () => {
+    const res = (await mf.dispatchFetch(
+      "https://azure.test/.well-known/oauth-authorization-server",
+    )) as unknown as Response
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({
+      authorization_endpoint: "https://azure.test/oauth/authorize",
+      issuer: "https://azure.test",
+    })
+  })
+
   it("refuses a wrong PKCE verifier", async () => {
     const registered = (await (
       await send("/oauth/register", {

@@ -4,7 +4,7 @@
 import { z } from "zod"
 
 import { createServer } from "../../src/index.js"
-import { createMemoryStore, createOAuthProxyProvider } from "../../src/oauth/index.js"
+import { createAzureProvider, createMemoryStore, createOAuthProxyProvider } from "../../src/oauth/index.js"
 
 /** The provider's token endpoint: a code gets the first tokens, a refresh the next ones. */
 const upstream = async (_url: string, init: RequestInit): Promise<Response> => {
@@ -37,6 +37,24 @@ const auth = createOAuthProxyProvider({
   },
 })
 
+// Built here too, so its construction meets the same module-scope rules; host azure.test serves it.
+const azure = createServer({
+  auth: createAzureProvider({
+    baseUrl: "https://azure.test",
+    clientId: "azure-client",
+    clientSecret: "azure-secret",
+    encryptionKey: "an-encryption-key-of-32-characters!",
+    jwtSigningKey: "a-signing-key-of-at-least-32-characters",
+    logger: { error: () => {}, warn: () => {} },
+    scopes: ["openid", "offline_access", "User.Read"],
+    tenantId: "contoso",
+    tokenStorage: createMemoryStore(),
+  }),
+  enableDashboard: false,
+  name: "azure-worker",
+  version: "1.0.0",
+})
+
 const server = createServer({ auth, enableDashboard: false, name: "oauth-worker", version: "1.0.0" })
 
 server.addTool({
@@ -46,4 +64,6 @@ server.addTool({
   parameters: z.object({}),
 })
 
-export default { fetch: (request: Request) => server.fetch(request) }
+export default {
+  fetch: (request: Request) => (new URL(request.url).host === "azure.test" ? azure : server).fetch(request),
+}

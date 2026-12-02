@@ -462,6 +462,22 @@ describe("the token endpoint's client credentials", () => {
     )
     expect(await res.json()).toMatchObject({ error: "invalid_grant" })
   })
+
+  it("decodes a Basic header in the base64url alphabet, as Node's Buffer did", async () => {
+    const env = setup()
+    const { client } = await signIn(env)
+    const encoded = Buffer.from(`${client.client_id}:?>?>?>`).toString("base64url")
+    expect(encoded).toMatch(/[-_]/)
+    const res = await env.request(
+      "/oauth/token",
+      form({ code: "nope", grant_type: "authorization_code" }, { authorization: `Basic ${encoded}` }),
+    )
+    expect(await res.json()).toMatchObject({ error: "invalid_grant" })
+  })
+
+  it("refuses an empty jwtSigningKey when created, which Web Crypto can't sign with", () => {
+    expect(() => azure(createFakeProvider(), { jwtSigningKey: "" })).toThrow("jwtSigningKey is empty")
+  })
 })
 
 describe("request bodies", () => {

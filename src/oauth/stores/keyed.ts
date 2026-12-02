@@ -9,8 +9,9 @@
 //
 // `s1` names the format. The key id is 4 bytes of HKDF output under another label, in hex, so
 // a value sealed with another key is reported as such, and keys can rotate later. The IV is
-// 12 random bytes; the IV and ciphertext are base64url. Changing any of this makes every
-// stored value unreadable: `test/oauth/keyed.test.ts` pins it with a fixed value.
+// 12 random bytes; the IV and ciphertext are base64url. The record's name is the additional
+// authenticated data, so a value copied to another record doesn't open there. Changing any of
+// this makes every stored value unreadable: `test/oauth/keyed.test.ts` pins it with a fixed value.
 import type { Either } from "functype"
 import { Left, Option, Ref, Right, Try } from "functype"
 
@@ -49,10 +50,16 @@ const deriveKeys = async (secret: string): Promise<Keys> => ({
 /** FastMCP's `<iv>:<tag>:<ciphertext>` in hex, which only `somamcp/node` reads. */
 const FASTMCP = /^[0-9a-f]+:[0-9a-f]+:[0-9a-f]+$/
 
-const decrypt = async (keys: Keys, iv: string, body: string): Promise<Either<string, string>> =>
+const decrypt = async (keys: Keys, name: string, iv: string, body: string): Promise<Either<string, string>> =>
+  // Decoded inside the async function, so bad base64 rejects here instead of throwing past Try.
   (
     await Try.fromPromise(
-      crypto.subtle.decrypt({ iv: fromBase64Url(iv), name: "AES-GCM" }, keys.aes, fromBase64Url(body)),
+      (async () =>
+        crypto.subtle.decrypt(
+          { additionalData: utf8(name), iv: fromBase64Url(iv), name: "AES-GCM" },
+          keys.aes,
+          fromBase64Url(body),
+        ))(),
     )
   ).fold(
     () => Left<string, string>(CORRUPT),
@@ -70,7 +77,7 @@ export const keyedSealer = (secret: string): Sealer => {
     })
 
   return {
-    open: async (sealed) => {
+    open: async (sealed, name) => {
       if (FASTMCP.test(sealed))
         return Left("it is in FastMCP's format, which only somamcp/node reads (its createEncryptedStore)")
       const parts = sealed.split(".")
@@ -80,12 +87,16 @@ export const keyedSealer = (secret: string): Sealer => {
       const current = await keys()
       if (id !== current.id)
         return Left(`it was sealed with another key (key id ${id}; this key's id is ${current.id})`)
-      return decrypt(current, iv, body)
+      return decrypt(current, name, iv, body)
     },
-    seal: async (plaintext) => {
+    seal: async (plaintext, name) => {
       const current = await keys()
       const iv = randomBytes(IV_BYTES)
-      const body = await crypto.subtle.encrypt({ iv, name: "AES-GCM" }, current.aes, utf8(plaintext))
+      const body = await crypto.subtle.encrypt(
+        { additionalData: utf8(name), iv, name: "AES-GCM" },
+        current.aes,
+        utf8(plaintext),
+      )
       return [FORMAT, current.id, toBase64Url(iv), toBase64Url(new Uint8Array(body))].join(".")
     },
   }

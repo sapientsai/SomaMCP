@@ -192,6 +192,16 @@ const required = (name: string): never => {
   )
 }
 
+/**
+ * Web Crypto refuses a zero-length HMAC key, so an empty one would fail every token check.
+ *
+ * @interop Refused when the server is created, as `required` is.
+ */
+const checkSigningKey = (key: string | undefined): void => {
+  if (key === "")
+    throw new Error("[somamcp/oauth] jwtSigningKey is empty. Set a random key, or leave it unset to generate one.")
+}
+
 export const createAuthorizationServer = (config: OAuthProxyConfig, platform: Platform) => {
   const logger = config.logger ?? console
   // An unset, zero or negative lifetime takes the default: to a store, a ttl of 0 means "never expires".
@@ -214,6 +224,7 @@ export const createAuthorizationServer = (config: OAuthProxyConfig, platform: Pl
       `[somamcp/oauth] lifetimes.unclaimedClient is longer than lifetimes.client, so a new client is kept for ${lifetimes.client} seconds.`,
     )
   checkBaseUrl(config.baseUrl)
+  checkSigningKey(config.jwtSigningKey)
   const redirectPatterns = redirectPatternsOrThrow(config.allowedRedirectUriPatterns)
   const allowPlainPkce = config.allowPlainPkce ?? false
   const sendIssuer = config.authorizationResponseIss ?? true

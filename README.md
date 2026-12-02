@@ -380,7 +380,7 @@ Not supported: client ID metadata documents, passthrough mode (handing clients t
 `somamcp/oauth` is the same OAuth server on web standards only, for Cloudflare Workers without `nodejs_compat`, and Deno and Bun. It exports `createOAuthProxyProvider`, `createAzureProvider` and a `createMemoryStore`, and takes the same options as `somamcp/node`, with three differences:
 
 - **`store` (`tokenStorage` for Azure), `jwtSigningKey` and `encryptionKey` are required.** A Worker can't generate keys or keep a store of its own outside a request, and its isolates share nothing, so per-isolate defaults would break sign-in. Each key must be a random string of at least 32 characters, such as `openssl rand -base64 32`, kept in a secret; `encryptionKey: false` stores values unencrypted. A missing store or a short key throws when the provider is created.
-- **Stored values use their own format, not FastMCP's.** It is AES-256-GCM under a key derived with HKDF, which doesn't stretch a weak key, hence the 32-character minimum. A Worker has no FastMCP data to read. A value in FastMCP's format, or sealed with another key, reads as missing and is logged as such.
+- **Stored values use their own format, not FastMCP's.** It is AES-256-GCM under a key derived with HKDF, which doesn't stretch a weak key, hence the 32-character minimum. Each value is bound to its record, so one copied to another record doesn't open. A Worker has no FastMCP data to read. A value in FastMCP's format, or sealed with another key, reads as missing and is logged as such.
 - **Nothing runs on a timer.** The server starts no cleanup timer, and `createMemoryStore` sweeps expired entries on a write instead.
 
 ```typescript
