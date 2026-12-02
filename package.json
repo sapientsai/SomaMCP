@@ -79,8 +79,8 @@
     "@hono/node-server": "^2.1.11",
     "@modelcontextprotocol/client": "~2.4.0",
     "@modelcontextprotocol/server": "~2.4.0",
-    "functype": "^2.5.0",
-    "functype-log": "^2.5.0",
+    "functype": "^2.5.1",
+    "functype-log": "^2.5.1",
     "hono": "^4.13.23",
     "zod": "^4.6.7"
   },
