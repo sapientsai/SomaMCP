@@ -41,11 +41,6 @@ const parse = (json: Wire<string | undefined>): unknown =>
     .orUndefined()
 
 /**
- * A `TokenStore` in Durable Objects, shared by every isolate of every Worker bound to the
- * same class. `take` runs as one statement inside the object, so a code or refresh token is
- * used once. Nothing is called until the first request, so it can be built at module scope.
- */
-/**
  * @interop Refused when the store is created: the factory has no other way to report a bad
  * option, and a NaN or fractional count would scatter keys unpredictably.
  */
@@ -55,6 +50,11 @@ const shardCount = (shards: number): number => {
   return shards
 }
 
+/**
+ * A `TokenStore` in Durable Objects, shared by every isolate of every Worker bound to the
+ * same class. `take` runs as one statement inside the object, so a code or refresh token is
+ * used once. Nothing is called until the first request, so it can be built at module scope.
+ */
 export const createDurableObjectStore = (options: DurableObjectStoreOptions): AtomicTokenStore => {
   const name = options.name ?? "somamcp-oauth"
   const shards = shardCount(options.shards ?? 1)

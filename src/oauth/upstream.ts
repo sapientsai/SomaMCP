@@ -2,6 +2,7 @@
 // in, and the token endpoint the server calls on their behalf.
 import type { Either } from "functype"
 import { Left, List, Option, Right, Try } from "functype"
+import { Http, type HttpError } from "functype/fetch"
 import { z } from "zod"
 
 import type { Logger } from "../types/server.js"
@@ -95,19 +96,20 @@ export const parseTokenResponse = async (response: Response): Promise<Option<Tok
 }
 
 /** The provider's OAuth error, relayed, or a plain failure when its error body is not one. */
-const failureFrom = async (response: Response): Promise<OAuthError> => {
-  const body = await Try.fromPromise(response.json() as Promise<unknown>)
-  const parsed = body.toOption().flatMap((value) => {
-    const error = errorResponseSchema.safeParse(value)
-    return error.success ? Option(error.data) : Option.none<z.infer<typeof errorResponseSchema>>()
-  })
-  return parsed.fold(
-    () => OAuthError.providerUnavailable(`The provider answered HTTP ${response.status}.`),
-    (error) => OAuthError.providerRejected(error.error, Option(error.error_description)),
-  )
-}
+const failureFrom = (status: number, body: string): OAuthError =>
+  Try(() => JSON.parse(body) as unknown)
+    .toOption()
+    .flatMap((value) => {
+      const error = errorResponseSchema.safeParse(value)
+      return error.success ? Option(error.data) : Option.none<z.infer<typeof errorResponseSchema>>()
+    })
+    .fold(
+      () => OAuthError.providerUnavailable(`The provider answered HTTP ${status}.`),
+      (error) => OAuthError.providerRejected(error.error, Option(error.error_description)),
+    )
 
-const isTimeout = (error: Error): boolean => error.name === "TimeoutError" || error.name === "AbortError"
+const isTimeout = (cause: unknown): boolean =>
+  cause instanceof Error && (cause.name === "TimeoutError" || cause.name === "AbortError")
 
 export const createUpstream = (
   config: UpstreamConfig,
@@ -117,6 +119,7 @@ export const createUpstream = (
     logger: Pick<Logger, "error">
   },
 ): Upstream => {
+  const http = Http.client({ fetch: (input, init) => options.fetch(String(input), init ?? {}) })
   const basic = (config.clientAuthentication ?? "client_secret_basic") === "client_secret_basic"
   // RFC 6749 §2.3.1: each part is form-encoded before the pair is base64-encoded.
   const basicCredentials = toBase64(
@@ -148,34 +151,46 @@ export const createUpstream = (
     scope: ReadonlyArray<string>,
     previousRefresh: Option<string>,
   ): Promise<Either<OAuthError, UpstreamTokens>> => {
+    const unreachable = (cause: unknown): OAuthError => {
+      if (isTimeout(cause)) return OAuthError.providerUnavailable("The provider did not answer in time.")
+      options.logger.error("[somamcp/oauth] could not reach the token endpoint:", cause)
+      return OAuthError.providerUnavailable("The provider could not be reached.")
+    }
+    const failure = (error: HttpError): OAuthError =>
+      error._tag === "HttpStatusError" ? failureFrom(error.status, error.body) : unreachable(error.cause)
+
+    // TODO(jordanburke/functype#686): pass the URLSearchParams itself once Http sends it as a form.
+    // Until then Http would send it as JSON, so it goes as a string with its content type set here.
     const body = new URLSearchParams(
       basic ? fields : { ...fields, client_id: config.clientId, client_secret: config.clientSecret },
-    )
-    const sent = await Try.fromPromise(
-      options.fetch(config.tokenEndpoint, {
-        body,
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/x-www-form-urlencoded",
-          ...(basic ? { Authorization: `Basic ${basicCredentials}` } : {}),
-        },
-        method: "POST",
-        signal: AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-      }),
-    )
-    return sent.foldAsync<Either<OAuthError, UpstreamTokens>>(
-      (error) => {
-        if (isTimeout(error)) return Left(OAuthError.providerUnavailable("The provider did not answer in time."))
-        options.logger.error("[somamcp/oauth] could not reach the token endpoint:", error)
-        return Left(OAuthError.providerUnavailable("The provider could not be reached."))
+    ).toString()
+    const sent = http.post<Response>(config.tokenEndpoint, {
+      body,
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+        ...(basic ? { Authorization: `Basic ${basicCredentials}` } : {}),
       },
-      async (response) => {
-        if (!response.ok) return Left(await failureFrom(response))
-        return (await parseTokenResponse(response)).fold(
+      // The Response itself, so parseTokenResponse reads it as JSON or a form by its content type.
+      parseAs: "raw",
+      signal: AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+    })
+    // run() keeps typed failures in a Left; anything it throws counts as unreachable, as before.
+    const result = (await Try.fromPromise(sent.run())).fold(
+      (thrown) => Left<OAuthError, Response>(unreachable(thrown)),
+      (either) =>
+        either.fold(
+          (error) => Left<OAuthError, Response>(failure(error)),
+          (response) => Right<OAuthError, Response>(response.data),
+        ),
+    )
+    return result.foldAsync<Either<OAuthError, UpstreamTokens>>(
+      (error) => Left(error),
+      async (response) =>
+        (await parseTokenResponse(response)).fold(
           () => Left(OAuthError.providerUnavailable("The provider sent a token response that could not be read.")),
           (tokens) => Right(toTokens(tokens, scope, previousRefresh)),
-        )
-      },
+        ),
     )
   }
 
