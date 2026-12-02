@@ -2,8 +2,8 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:
 
 import { Option, Try } from "functype"
 
+import type { TokenStore } from "../../../oauth/stores/types.js"
 import type { Logger } from "../../../types/server.js"
-import type { TokenStore } from "./types.js"
 
 /**
  * The scrypt salt for the encryption key. It is FastMCP's: change it and nothing either

@@ -2,7 +2,7 @@ import { Client, StreamableHTTPClientTransport, UnauthorizedError } from "@model
 import { describe, expect, it } from "vitest"
 
 import { createAzureProvider, createMemoryStore, createServer } from "../../../src/node/index.js"
-import { createJwtSigner } from "../../../src/node/oauth/jwt.js"
+import { createJwtSigner } from "../../../src/oauth/jwt.js"
 import { createEncryptedStore } from "../../../src/node/oauth/stores/encrypted.js"
 import { quiet } from "./harness.js"
 

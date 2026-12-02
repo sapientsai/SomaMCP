@@ -1,8 +1,8 @@
 import { Option } from "functype"
 import { describe, expect, it } from "vitest"
 
-import { createClaimsCopier } from "../../../src/node/oauth/claims.js"
-import { isAllowedRedirectUri, parseRedirectPatterns } from "../../../src/node/oauth/clients.js"
+import { createClaimsCopier } from "../../../src/oauth/claims.js"
+import { isAllowedRedirectUri, parseRedirectPatterns } from "../../../src/oauth/clients.js"
 import { createFakeProvider, createTestServer, left, quiet, right } from "./harness.js"
 
 const jwtWith = (claims: Record<string, unknown>): string =>

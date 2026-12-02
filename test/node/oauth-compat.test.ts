@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { z } from "zod"
 
 import { createAzureProvider, createDiskStore, createEncryptedStore, createServer } from "../../src/node/index.js"
-import type { OAuthAuthProvider, OAuthSession } from "../../src/node/oauth/provider.js"
+import type { OAuthAuthProvider, OAuthSession } from "../../src/oauth/provider.js"
 import fixture from "../fixtures/fastmcp-4.22.10-oauth/fixture.json" with { type: "json" }
 
 const FIXTURE_STORE = join(import.meta.dirname, "../fixtures/fastmcp-4.22.10-oauth/store")

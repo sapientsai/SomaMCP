@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { s256 } from "../../../src/node/oauth/pkce.js"
-import { createMemoryStore } from "../../../src/node/oauth/stores/memory.js"
+import { s256 } from "../../../src/oauth/pkce.js"
+import { createMemoryStore } from "../../../src/oauth/stores/memory.js"
 import {
   authorize,
   AUTHORIZE,

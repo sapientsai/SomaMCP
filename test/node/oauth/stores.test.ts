@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createDiskStore } from "../../../src/node/oauth/stores/disk.js"
 import { createEncryptedStore, isEncryptedStore } from "../../../src/node/oauth/stores/encrypted.js"
-import { createMemoryStore } from "../../../src/node/oauth/stores/memory.js"
-import type { TokenStore } from "../../../src/node/oauth/stores/types.js"
+import { createMemoryStore } from "../../../src/oauth/stores/memory.js"
+import type { TokenStore } from "../../../src/oauth/stores/types.js"
 
 const opened: TokenStore[] = []
 const track = <S extends TokenStore>(store: S): S => {

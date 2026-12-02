@@ -2,7 +2,8 @@
 // browser flow, issues and refreshes tokens, and resolves its tokens to the upstream ones.
 import { Option, Try } from "functype"
 
-import type { Logger } from "../../types/server.js"
+import { createEncryptedStore, isEncryptedStore } from "../node/oauth/stores/encrypted.js"
+import type { Logger } from "../types/server.js"
 import { createAuthorization } from "./authorization.js"
 import { type ClaimsPolicy, createClaimsCopier } from "./claims.js"
 import { createClientRegistry, parseRedirectPatterns } from "./clients.js"
@@ -10,7 +11,6 @@ import { createGrants } from "./grants.js"
 import { createJwtSigner } from "./jwt.js"
 import { createRecords } from "./records.js"
 import { randomHex } from "./secrets.js"
-import { createEncryptedStore, isEncryptedStore } from "./stores/encrypted.js"
 import { createMemoryStore } from "./stores/memory.js"
 import { background, type TokenStore } from "./stores/types.js"
 import { createUpstream, type UpstreamConfig } from "./upstream.js"

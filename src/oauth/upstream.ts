@@ -4,8 +4,8 @@ import type { Either } from "functype"
 import { Left, List, Option, Right, Try } from "functype"
 import { z } from "zod"
 
-import type { Logger } from "../../types/server.js"
-import { toBase64, utf8 } from "../../utils/bytes.js"
+import type { Logger } from "../types/server.js"
+import { toBase64, utf8 } from "../utils/bytes.js"
 import { OAuthError } from "./errors.js"
 import type { UpstreamTokens } from "./records.js"
 

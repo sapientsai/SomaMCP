@@ -2,15 +2,15 @@ import * as crypto from "node:crypto"
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { createJwtSigner, readClaims } from "../../../src/node/oauth/jwt.js"
-import { createPkcePair, isPkceMethod, s256, verifiesChallenge } from "../../../src/node/oauth/pkce.js"
-import * as secrets from "../../../src/node/oauth/secrets.js"
+import { createJwtSigner, readClaims } from "../../../src/oauth/jwt.js"
+import { createPkcePair, isPkceMethod, s256, verifiesChallenge } from "../../../src/oauth/pkce.js"
+import * as secrets from "../../../src/oauth/secrets.js"
 
 const { randomHex, randomToken } = secrets
 
 // Wrapped so the tests can see that secret comparisons go through it (CWE-208).
-vi.mock("../../../src/node/oauth/secrets.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../../src/node/oauth/secrets.js")>()
+vi.mock("../../../src/oauth/secrets.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../src/oauth/secrets.js")>()
   return { ...actual, sameSecret: vi.fn(actual.sameSecret) }
 })
 const sameSecret = vi.mocked(secrets.sameSecret)

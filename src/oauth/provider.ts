@@ -2,8 +2,8 @@
 // server in front of an upstream provider, and tools see the upstream provider's tokens.
 import { Option } from "functype"
 
-import { getRequestHeader } from "../../auth/request.js"
-import type { AuthProvider } from "../../types/auth.js"
+import { getRequestHeader } from "../auth/request.js"
+import type { AuthProvider } from "../types/auth.js"
 import { idTokenClaims } from "./claims.js"
 import { createOAuthRoutes, mcpChallenge, mcpScopeChallenge } from "./http.js"
 import type { UpstreamTokens } from "./records.js"

@@ -10,7 +10,7 @@
 import { Option } from "functype"
 import { z } from "zod"
 
-import { sha256, toHex } from "../../utils/bytes.js"
+import { sha256, toHex } from "../utils/bytes.js"
 import type { TokenStore } from "./stores/types.js"
 
 const KEY = {

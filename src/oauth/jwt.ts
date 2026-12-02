@@ -9,7 +9,7 @@
 import type { Either } from "functype"
 import { Left, Option, Ref, Right, Try } from "functype"
 
-import { fromBase64Url, fromUtf8, randomBytes, toBase64Url, utf8 } from "../../utils/bytes.js"
+import { fromBase64Url, fromUtf8, randomBytes, toBase64Url, utf8 } from "../utils/bytes.js"
 import { sameSecret } from "./secrets.js"
 
 export type TokenUse = "access" | "refresh"

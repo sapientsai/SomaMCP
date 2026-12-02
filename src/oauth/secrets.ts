@@ -1,4 +1,4 @@
-import { randomBytes, toBase64Url, toHex, utf8 } from "../../utils/bytes.js"
+import { randomBytes, toBase64Url, toHex, utf8 } from "../utils/bytes.js"
 
 /** `bytes` random bytes as base64url: for codes, transaction ids, and keys. */
 export const randomToken = (bytes = 32): string => toBase64Url(randomBytes(bytes))

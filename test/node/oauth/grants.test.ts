@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { readClaims } from "../../../src/node/oauth/jwt.js"
-import { secondsUntil } from "../../../src/node/oauth/records.js"
-import { createMemoryStore } from "../../../src/node/oauth/stores/memory.js"
-import type { TokenStore } from "../../../src/node/oauth/stores/types.js"
+import { readClaims } from "../../../src/oauth/jwt.js"
+import { secondsUntil } from "../../../src/oauth/records.js"
+import { createMemoryStore } from "../../../src/oauth/stores/memory.js"
+import type { TokenStore } from "../../../src/oauth/stores/types.js"
 import {
   authorize,
   AUTHORIZE,

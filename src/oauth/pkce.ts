@@ -1,5 +1,5 @@
 // Proof Key for Code Exchange (RFC 7636).
-import { randomBytes, sha256, toBase64Url } from "../../utils/bytes.js"
+import { randomBytes, sha256, toBase64Url } from "../utils/bytes.js"
 import { sameSecret } from "./secrets.js"
 
 export type PkceMethod = "S256" | "plain"

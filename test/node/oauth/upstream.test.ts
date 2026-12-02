@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 
-import { toWireError } from "../../../src/node/oauth/errors.js"
-import { createUpstream, parseTokenResponse } from "../../../src/node/oauth/upstream.js"
+import { toWireError } from "../../../src/oauth/errors.js"
+import { createUpstream, parseTokenResponse } from "../../../src/oauth/upstream.js"
 import { json, quiet, TOKEN } from "./harness.js"
 
 const form = (fields: Record<string, string>, contentType = "application/x-www-form-urlencoded") =>
