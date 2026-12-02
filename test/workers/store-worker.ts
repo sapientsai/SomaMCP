@@ -13,6 +13,17 @@ export class TestStoreObject extends OAuthStoreObject {
   rows(): number {
     return Number(this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM records").toArray()[0]?.n ?? 0)
   }
+
+  /** A row already expired, with no alarm set: what a late alarm leaves for a read to find. */
+  async plantExpired(key: string): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO records (key, value, expires) VALUES (?, ?, ?)",
+      key,
+      '"stale"',
+      1,
+    )
+    await this.ctx.storage.deleteAlarm()
+  }
 }
 
 const namespace = env.OAUTH_STORE as OAuthStoreNamespace
@@ -59,9 +70,13 @@ server.addTool({
   parameters: z.object({}),
 })
 
-type Op = { op: string; key?: string; value?: unknown; ttl?: number; sharded?: boolean }
+type Op = { op: string; key?: string; value?: unknown; ttl?: number; sharded?: boolean; count?: number }
 
-const runOp = async ({ op, key = "", value, ttl, sharded: useShards }: Op): Promise<unknown> => {
+type TestStub = { rows: () => Promise<number>; plantExpired: (key: string) => Promise<void> }
+const testObject = (): TestStub =>
+  namespace.get(namespace.idFromName("somamcp-oauth/0") as never) as unknown as TestStub
+
+const runOp = async ({ op, key = "", value, ttl, sharded: useShards, count = 1 }: Op): Promise<unknown> => {
   const target = useShards ? sharded : store
   switch (op) {
     case "save":
@@ -74,10 +89,13 @@ const runOp = async ({ op, key = "", value, ttl, sharded: useShards }: Op): Prom
       return target.delete(key)
     case "cleanup":
       return target.cleanup()
+    // Every take at once from one invocation, so a non-atomic take has calls to interleave.
+    case "takeMany":
+      return Promise.all(Array.from({ length: count }, () => target.take(key)))
     case "rows":
-      return (
-        namespace.get(namespace.idFromName("somamcp-oauth/0") as never) as unknown as { rows: () => Promise<number> }
-      ).rows()
+      return testObject().rows()
+    case "plantExpired":
+      return testObject().plantExpired(key)
     default:
       throw new Error(`unknown op ${op}`)
   }

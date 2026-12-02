@@ -74,12 +74,26 @@ describe("the Durable Object store", () => {
     expect(await op({ key: "k1", op: "get" })).toBeNull()
   })
 
-  it("takes a value once, even when every request asks at the same moment from two Workers", async () => {
-    await op({ key: "code", op: "save", value: "secret" })
-    const takes = await Promise.all(
-      Array.from({ length: 24 }, (_, i) => op({ key: "code", op: "take" }, i % 2 === 0 ? "a" : "b")),
-    )
+  it("takes a value once when one request asks many times at once", async () => {
+    await op({ key: "code-1", op: "save", value: "secret" })
+    const takes = (await op({ count: 24, key: "code-1", op: "takeMany" })) as ReadonlyArray<unknown>
     expect(takes.filter((value) => value !== null)).toEqual(["secret"])
+  })
+
+  it("takes a value once when requests on both Workers ask at the same moment", async () => {
+    await op({ key: "code-2", op: "save", value: "secret" })
+    const batches = await Promise.all(
+      Array.from({ length: 6 }, (_, i) => op({ count: 4, key: "code-2", op: "takeMany" }, i % 2 === 0 ? "a" : "b")),
+    )
+    expect((batches as ReadonlyArray<ReadonlyArray<unknown>>).flat().filter((value) => value !== null)).toEqual([
+      "secret",
+    ])
+  })
+
+  it("hides a record that has expired but not yet been swept, as when an alarm runs late", async () => {
+    await op({ key: "stale", op: "plantExpired" })
+    expect(await op({ key: "stale", op: "get" })).toBeNull()
+    expect(await op({ key: "stale", op: "take" })).toBeNull()
   })
 
   it("hides an expired value from get and take, keeps one saved with no ttl, and sweeps expired rows", async () => {

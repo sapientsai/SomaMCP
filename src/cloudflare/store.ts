@@ -24,8 +24,9 @@ export type DurableObjectStoreOptions = {
   name?: string
   /**
    * How many objects to spread records over, by a hash of each key. Default 1. Each object
-   * runs one call at a time, so a busy server may want more. Changing it moves keys to other
-   * objects, which signs everyone out: pick it once.
+   * runs one call at a time, so a busy server may want more. Pick it once and never change
+   * it: a change moves some keys to other objects, where they are no longer found. That loses
+   * sign-ins, and revocations too, so a revoked user could be let back in.
    */
   shards?: number
 }
@@ -44,9 +45,19 @@ const parse = (json: Wire<string | undefined>): unknown =>
  * same class. `take` runs as one statement inside the object, so a code or refresh token is
  * used once. Nothing is called until the first request, so it can be built at module scope.
  */
+/**
+ * @interop Refused when the store is created: the factory has no other way to report a bad
+ * option, and a NaN or fractional count would scatter keys unpredictably.
+ */
+const shardCount = (shards: number): number => {
+  if (!Number.isSafeInteger(shards) || shards < 1)
+    throw new Error(`[somamcp/cloudflare] shards must be a whole number of at least 1; got ${String(shards)}.`)
+  return shards
+}
+
 export const createDurableObjectStore = (options: DurableObjectStoreOptions): AtomicTokenStore => {
   const name = options.name ?? "somamcp-oauth"
-  const shards = Math.max(1, Math.floor(options.shards ?? 1))
+  const shards = shardCount(options.shards ?? 1)
   const stub = (shard: number): OAuthStoreStub =>
     options.namespace.get(options.namespace.idFromName(`${name}/${shard}`) as never)
   const objectFor = (key: string): OAuthStoreStub => stub(hash(key) % shards)

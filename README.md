@@ -424,8 +424,9 @@ new_sqlite_classes = ["OAuthStoreObject"]
 
 **The store.** `createDurableObjectStore` (`somamcp/cloudflare`) keeps records in a SQLite-backed Durable Object, shared by every isolate of every Worker bound to it. `take` is one `DELETE ... RETURNING` inside the object, so a code or refresh token is used once. Expired records are hidden on read and deleted by the object's alarm. Options:
 
-- **`shards`** spreads records over that many objects by a hash of the key (default 1). Each object runs one call at a time, so a busy server may want more. Changing it later moves keys, which signs everyone out.
+- **`shards`** spreads records over that many objects by a hash of the key (default 1). Each object runs one call at a time, so a busy server may want more. Pick it once and never change it: a change moves some keys where they are no longer found, which loses sign-ins and revocations, so a revoked user could get back in.
 - **`name`** names the objects (default `"somamcp-oauth"`), so two servers can share one binding.
+- **`namespace`** is the binding. Type it `DurableObjectNamespace<OAuthStoreObject>`, as `wrangler types` does; a bare `DurableObjectNamespace` doesn't say what the object can do.
 
 `createMemoryStore` lives in one isolate, so on Workers it suits tests only: a sign-in that lands on another isolate is lost. On other runtimes, any `TokenStore` works whose `take` is one atomic operation: Redis `GETDEL`, Postgres `DELETE ... RETURNING`, DynamoDB `DeleteItem` returning the old item, or a Deno KV atomic check-and-delete.
 
