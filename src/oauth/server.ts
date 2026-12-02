@@ -2,7 +2,6 @@
 // browser flow, issues and refreshes tokens, and resolves its tokens to the upstream ones.
 import { Option, Try } from "functype"
 
-import { createEncryptedStore, isEncryptedStore } from "../node/oauth/stores/encrypted.js"
 import type { Logger } from "../types/server.js"
 import { createAuthorization } from "./authorization.js"
 import { type ClaimsPolicy, createClaimsCopier } from "./claims.js"
@@ -10,9 +9,8 @@ import { createClientRegistry, parseRedirectPatterns } from "./clients.js"
 import { createGrants } from "./grants.js"
 import { createJwtSigner } from "./jwt.js"
 import { createRecords } from "./records.js"
-import { randomHex } from "./secrets.js"
-import { createMemoryStore } from "./stores/memory.js"
-import { background, type TokenStore } from "./stores/types.js"
+import { isEncryptedStore } from "./stores/sealed.js"
+import type { TokenStore } from "./stores/types.js"
 import { createUpstream, type UpstreamConfig } from "./upstream.js"
 
 /** Lifetimes in seconds. One left unset, or set to zero or less, takes its default. */
@@ -170,7 +168,31 @@ const checkBaseUrl = (baseUrl: string): void => {
     )
 }
 
-export const createAuthorizationServer = (config: OAuthProxyConfig) => {
+/**
+ * What differs between runtimes. Node can generate keys, keep a store of its own and run a
+ * cleanup timer; a Worker can do none of these outside a request, and its isolates share
+ * nothing, so it must be given them.
+ */
+export type Platform = {
+  /** A cleanup timer, where the runtime has one. */
+  readonly background: Option<(intervalMs: number, run: () => void) => () => void>
+  /** Keys and a store to use when the config names none, where the runtime can make them. */
+  readonly defaults: Option<{ readonly key: () => string; readonly store: () => TokenStore }>
+  /** Wraps the store in encryption under `key`. */
+  readonly encrypt: (store: TokenStore, key: string, logger: Pick<Logger, "error">) => TokenStore
+}
+
+/**
+ * @interop Refused when the server is created: the factory has no other way to report a bad
+ * config. The portable entry's types already require all three.
+ */
+const required = (name: string): never => {
+  throw new Error(
+    `[somamcp/oauth] ${name} is required here: this runtime can't generate keys or keep a store of its own.`,
+  )
+}
+
+export const createAuthorizationServer = (config: OAuthProxyConfig, platform: Platform) => {
   const logger = config.logger ?? console
   // An unset, zero or negative lifetime takes the default: to a store, a ttl of 0 means "never expires".
   const lifetime = (name: keyof typeof DEFAULTS): number =>
@@ -197,8 +219,19 @@ export const createAuthorizationServer = (config: OAuthProxyConfig) => {
   const sendIssuer = config.authorizationResponseIss ?? true
 
   // A store the server makes for itself is its own to close; a store passed in is the caller's.
+  const generatedKey = (name: string): string =>
+    platform.defaults.fold(
+      () => required(name),
+      (defaults) => defaults.key(),
+    )
   const ownStore = Option(config.store).fold(
-    () => Option(createMemoryStore()),
+    () =>
+      Option(
+        platform.defaults.fold(
+          () => required("store"),
+          (defaults) => defaults.store(),
+        ),
+      ),
     () => Option.none<TokenStore>(),
   )
   const plainStore = ownStore.getOrElse(() => config.store as TokenStore)
@@ -217,7 +250,7 @@ export const createAuthorizationServer = (config: OAuthProxyConfig) => {
   const store =
     config.encryptionKey === false || isEncryptedStore(plainStore)
       ? plainStore
-      : createEncryptedStore(plainStore, config.encryptionKey ?? randomHex(), logger)
+      : platform.encrypt(plainStore, config.encryptionKey ?? generatedKey("encryptionKey"), logger)
 
   const records = createRecords(store)
   const clients = createClientRegistry(
@@ -239,7 +272,7 @@ export const createAuthorizationServer = (config: OAuthProxyConfig) => {
   })
   // Endpoints hang off the origin with one slash; the issuer stays `baseUrl` as given, trailing slash and all.
   const endpoint = (path: string): string => `${config.baseUrl.replace(/\/+$/, "")}${path}`
-  const signer = createJwtSigner(config.baseUrl, config.jwtSigningKey ?? randomHex())
+  const signer = createJwtSigner(config.baseUrl, config.jwtSigningKey ?? generatedKey("jwtSigningKey"))
   const authorization = createAuthorization(
     {
       acceptSignIn,
@@ -277,9 +310,14 @@ export const createAuthorizationServer = (config: OAuthProxyConfig) => {
     logger,
   )
 
-  const stopCleanup = background(60_000, () => {
-    store.cleanup().catch((error: unknown) => logger.error("[somamcp/oauth] store cleanup failed:", error))
-  })
+  // A custom store relies on this timer for its cleanup. A Worker has none: its store sweeps itself.
+  const stopCleanup = platform.background.fold(
+    () => () => {},
+    (every) =>
+      every(60_000, () => {
+        store.cleanup().catch((error: unknown) => logger.error("[somamcp/oauth] store cleanup failed:", error))
+      }),
+  )
 
   /** Authorization server metadata (RFC 8414), with keys in the order FastMCP served them. */
   const metadata = (): AuthorizationServerMetadata => ({

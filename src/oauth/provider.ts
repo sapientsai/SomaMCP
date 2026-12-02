@@ -7,7 +7,7 @@ import type { AuthProvider } from "../types/auth.js"
 import { idTokenClaims } from "./claims.js"
 import { createOAuthRoutes, mcpChallenge, mcpScopeChallenge } from "./http.js"
 import type { UpstreamTokens } from "./records.js"
-import { createAuthorizationServer, type OAuthProxyConfig } from "./server.js"
+import { createAuthorizationServer, type OAuthProxyConfig, type Platform } from "./server.js"
 import type { TokenStore } from "./stores/types.js"
 
 /** What tools see as `context.session`: the upstream provider's tokens, and who signed in. */
@@ -66,14 +66,15 @@ const bearerOf = (request: Option<Request>): Option<string> =>
     .filter((token) => token !== "")
 
 /** An OAuth server in front of any upstream OAuth 2.0 provider. */
-export const createOAuthProxyProvider = (config: OAuthProxyConfig): OAuthAuthProvider =>
-  buildProvider(config, toSession)
+export const createOAuthProxyProvider = (config: OAuthProxyConfig, platform: Platform): OAuthAuthProvider =>
+  buildProvider(config, platform, toSession)
 
 const buildProvider = <S extends OAuthSession>(
   config: OAuthProxyConfig,
+  platform: Platform,
   sessionOf: (tokens: UpstreamTokens) => S,
 ): OAuthAuthProvider<S> => {
-  const server = createAuthorizationServer(config)
+  const server = createAuthorizationServer(config, platform)
   const resolve = async (bearer: string): Promise<Option<UpstreamTokens>> => server.resolve(bearer)
   return {
     authenticate: async (request) =>
@@ -146,7 +147,10 @@ const sameTenant =
  */
 const graphScopeKey = (scope: string): string => scope.toLowerCase().replace(/^https:\/\/graph\.microsoft\.com\//, "")
 
-export const createAzureProvider = (config: AzureProviderConfig): OAuthAuthProvider<AzureSession> => {
+export const createAzureProvider = (
+  config: AzureProviderConfig,
+  platform: Platform,
+): OAuthAuthProvider<AzureSession> => {
   const { acceptSignIn, clientId, clientSecret, scopes: configured, tenantId: tenant, tokenStorage, ...shared } = config
   const tenantId = tenant ?? "common"
   const authority = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0`
@@ -195,6 +199,7 @@ export const createAzureProvider = (config: AzureProviderConfig): OAuthAuthProvi
         tokenEndpoint: `${authority}/token`,
       },
     },
+    platform,
     azureSession,
   )
 }

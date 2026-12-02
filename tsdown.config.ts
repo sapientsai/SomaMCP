@@ -17,6 +17,7 @@ export default defineConfig({
     "gateway/index": "src/gateway/index.ts",
     index: "src/index.ts",
     "node/index": "src/node/index.ts",
+    "oauth/index": "src/oauth/index.ts",
     "otel/index": "src/otel/index.ts",
   },
   deps: {

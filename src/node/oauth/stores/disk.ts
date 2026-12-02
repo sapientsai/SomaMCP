@@ -5,8 +5,9 @@ import { join } from "node:path"
 
 import { List, Option, Try } from "functype"
 
-import { background, CLEANUP_INTERVAL_MS, expiresAtFor, type TokenStore } from "../../../oauth/stores/types.js"
+import { CLEANUP_INTERVAL_MS, expiresAtFor, type TokenStore } from "../../../oauth/stores/types.js"
 import type { Logger } from "../../../types/server.js"
+import { background } from "../background.js"
 
 /** `logger` reports files that cannot be read. Defaults to `console`. */
 export type DiskStoreOptions = {
