@@ -82,9 +82,14 @@ Telemetry event types: `server.start`, `server.stop`, `tool.execute`, `tool.erro
 
 HTTP endpoints on the Hono app. Types: `StaticArtifact`, `DynamicArtifact`, `DirectoryArtifact`. `DashboardArtifact` auto-generates an HTML dashboard at `/dashboard`.
 
-### OAuth Server (`src/node/oauth/`, `somamcp/node` only)
+### OAuth Server (`src/oauth/`; `somamcp/oauth` and `somamcp/node`)
 
-An OAuth 2.1 authorization server in front of an upstream provider. `createAzureProvider` and `createOAuthProxyProvider` (`provider.ts`) return an `AuthProvider` (`src/types/auth.ts`) for `createServer({ auth })`. The modules:
+An OAuth 2.1 authorization server in front of an upstream provider. `createAzureProvider` and `createOAuthProxyProvider` (`provider.ts`) return an `AuthProvider` (`src/types/auth.ts`) for `createServer({ auth })`. The code in `src/oauth/` is portable (Web Crypto, no `Buffer`, no timers), and takes a `Platform` (`server.ts`) for what differs between runtimes:
+
+- **`somamcp/node`** (`src/node/oauth/`) binds Node's: generated keys and a memory store when unset, FastMCP's encrypted format (`stores/encrypted.ts`), the `DiskStore`, and the 60-second cleanup timer a custom store relies on. Its behavior is what it was before the split.
+- **`somamcp/oauth`** (`src/oauth/index.ts`) binds the portable one: `store`, `jwtSigningKey` and `encryptionKey` (or `false`) are required, keys at least 32 characters; nothing makes a random value or starts a timer at construction, because workerd refuses both at module scope (`test/workers/oauth.test.ts` runs a full sign-in there and fails if anything does). Stored values use the `s1` format (`stores/keyed.ts`: HKDF and AES-256-GCM with a key id), pinned by `test/oauth/keyed.test.ts`. Its only store so far is in memory, per isolate; a Durable Object store is the next step (#108).
+
+Signing, PKCE and the revocation key are async (Web Crypto); a dropped `await` on `verifiesChallenge` fails open, and lint (`no-misused-promises`) and the grants tests both catch it. The modules:
 
 - `server.ts` puts the pieces together
 - `authorization.ts` is the browser flow (authorize, consent, callback)
@@ -97,7 +102,7 @@ An OAuth 2.1 authorization server in front of an upstream provider. `createAzure
 - `provider.ts` builds the session tools see: `claims` from the id token (never the access token, which Microsoft calls opaque), and for Azure `oid`, `tid` and `upn`, plus the tenant check when `tenantId` is a GUID
 - `errors.ts` is the `OAuthError` union; `http.ts` turns it into wire codes, and `authorization.ts` does the same on redirects back to a client
 
-**Compatibility is the contract, one way.** somamcp must keep reading what FastMCP 4.22.10 wrote, or every user of a server moved off FastMCP has to sign in again. Nothing moves back to FastMCP (Jordan, 2026-10-27), so FastMCP need not read what somamcp writes. The contract covers:
+**Compatibility is the contract, one way, and on Node only.** somamcp/node must keep reading what FastMCP 4.22.10 wrote, or every user of a server moved off FastMCP has to sign in again. Nothing moves back to FastMCP (Jordan, 2026-10-27), so FastMCP need not read what somamcp writes. FastMCP data lives only on Node and Docker deployments, so `somamcp/oauth` keeps none of this contract's storage format (Jordan, 2026-12-02). The contract covers:
 
 - the key prefixes and record shapes
 - the DiskStore file names and `{ expiresAt, value }` files
@@ -125,6 +130,7 @@ An OAuth 2.1 authorization server in front of an upstream provider. `createAzure
 - `"somamcp/backend"` — backend adapter types and `createSdkBackend` for advanced use
 - `"somamcp/otel"` — `createOtelTracer` and `otelContextFrom`; WinterTC-safe, and the only entry that imports the optional peer `@opentelemetry/api`
 - `"somamcp/gateway"` — `createGatewayManager` and `createGateway`, WinterTC-safe; with `somamcp/node`, the only entry that loads `@modelcontextprotocol/client` (`scripts/check-worker-bundle.mjs` enforces it). The main entry exports only gateway types and `createProxiedTools`, and `createServerCore` uses the client-free `noGateways` unless `gatewayManager` is passed; it throws when `gateways` is set without one. `somamcp/node` defaults `gatewayManager` to `createGatewayManager`
+- `"somamcp/oauth"` — the OAuth server on web standards (`createOAuthProxyProvider`, `createAzureProvider`, `createMemoryStore`), WinterTC-safe; the bundle check covers it
 - `"somamcp/edge"` — alias of `somamcp`, kept through 2.x; removed in 3.0
 
 All entries build in one tsdown pass so they share chunks; see `tsdown.config.ts`.

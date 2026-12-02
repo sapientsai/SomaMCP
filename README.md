@@ -375,6 +375,40 @@ Behaviour to know about:
 
 Not supported: client ID metadata documents, passthrough mode (handing clients the provider's own tokens), GitHub or Google presets, and JWKS verification.
 
+### OAuth server on Workers (`somamcp/oauth`)
+
+`somamcp/oauth` is the same OAuth server on web standards only, for Cloudflare Workers without `nodejs_compat`, and Deno and Bun. It exports `createOAuthProxyProvider`, `createAzureProvider` and a `createMemoryStore`, and takes the same options as `somamcp/node`, with three differences:
+
+- **`store` (`tokenStorage` for Azure), `jwtSigningKey` and `encryptionKey` are required.** A Worker can't generate keys or keep a store of its own outside a request, and its isolates share nothing, so per-isolate defaults would break sign-in. Each key must be a random string of at least 32 characters, such as `openssl rand -base64 32`, kept in a secret; `encryptionKey: false` stores values unencrypted. A missing store or a short key throws when the provider is created.
+- **Stored values use their own format, not FastMCP's.** It is AES-256-GCM under a key derived with HKDF, which doesn't stretch a weak key, hence the 32-character minimum. A Worker has no FastMCP data to read. A value in FastMCP's format, or sealed with another key, reads as missing and is logged as such.
+- **Nothing runs on a timer.** The server starts no cleanup timer, and `createMemoryStore` sweeps expired entries on a write instead.
+
+```typescript
+import { env } from "cloudflare:workers"
+import { createServer } from "somamcp"
+import { createAzureProvider, createMemoryStore } from "somamcp/oauth"
+
+// Built at module scope: the provider makes no random value and starts no timer until a request.
+const server = createServer({
+  auth: createAzureProvider({
+    baseUrl: "https://mcp.example.com",
+    clientId: env.AZURE_CLIENT_ID,
+    clientSecret: env.AZURE_CLIENT_SECRET,
+    encryptionKey: env.TOKEN_ENCRYPTION_KEY,
+    jwtSigningKey: env.JWT_SIGNING_KEY,
+    scopes: ["openid", "profile", "offline_access", "User.Read"],
+    tenantId: env.AZURE_TENANT_ID,
+    tokenStorage: createMemoryStore(),
+  }),
+  name: "graph",
+  version: "1.0.0",
+})
+
+export default { fetch: (request: Request) => server.fetch(request) }
+```
+
+**Not ready for production on its own.** Its only store is `createMemoryStore`, which lives in one isolate: a sign-in that lands on another isolate, or survives a restart, is lost. A Durable Object store, shared by every isolate, is the next step ([#108](https://github.com/sapientsai/SomaMCP/issues/108)). Any `TokenStore` you write works meanwhile; codes and refresh tokens need its `take` to be atomic.
+
 ## Content-Array Tool Returns
 
 A tool's `execute` may return a plain string **or** a full content-array with multimodal parts — telemetry passes the return value through unchanged. Use the exported `imageContent` / `audioContent` helpers to build parts without reaching into the backend. Both take `{ buffer }` (any `Uint8Array`, including a Node `Buffer`) or `{ url }` everywhere; the `somamcp/node` versions also take `{ path }`. A URL's or path's extension picks the MIME type.
@@ -630,6 +664,7 @@ await server.start({
 | `somamcp/backend` | anywhere                 | —                          | `createSdkBackend` and the backend types, for writing or wrapping a backend                |
 | `somamcp/otel`    | anywhere                 | —                          | `createOtelTracer` and `otelContextFrom`. Needs the optional peer `@opentelemetry/api`.    |
 | `somamcp/gateway` | anywhere                 | —                          | `createGatewayManager` and `createGateway`, with the MCP client they need. See Gateways.   |
+| `somamcp/oauth`   | anywhere                 | —                          | The OAuth server on web standards. See OAuth server on Workers.                            |
 | `somamcp/edge`    | anywhere                 | `createSdkBackend`         | Nothing: an alias of `somamcp` kept through 2.x so 1.x imports resolve. Removed in 3.0.    |
 
 `somamcp/node` re-exports everything in `somamcp` and shares its modules rather than copying them, so values such as `UserError` are the same whichever entry you import them from. `pnpm validate` fails if Node-only code reaches anything `somamcp` loads, or if the core is emitted twice. It also runs the main entry inside `workerd`, Cloudflare's Workers runtime, without `nodejs_compat`, with both protocol eras, auth, content helpers, errors and resources (`test/workers/`).
@@ -776,6 +811,11 @@ somamcp 2.0 drops FastMCP. If you need FastMCP, stay on somamcp `^1.5`, which ha
 - `createAzureProvider`, `createOAuthProxyProvider`
 - Stores: `createDiskStore`, `createMemoryStore`, `createEncryptedStore`
 - Types: `AzureProviderConfig`, `AzureSession`, `OAuthAuthProvider` (adds `upstreamTokens(bearer)` and `close()`), `OAuthSession`, `OAuthProxyConfig`, `UpstreamConfig`, `Lifetimes`, `ClaimsPolicy`, `OAuthError`, `TokenStore`, `DiskStoreOptions`, `UpstreamTokens`
+
+**OAuth server** (`somamcp/oauth`)
+
+- `createAzureProvider`, `createOAuthProxyProvider`, `createMemoryStore`
+- Types: as `somamcp/node`'s, with `store` (`tokenStorage`), `jwtSigningKey` and `encryptionKey` required, and without `DiskStoreOptions`
 
 **Content helpers**
 

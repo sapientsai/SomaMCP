@@ -1,0 +1,175 @@
+// somamcp/oauth inside workerd with no nodejs_compat: a full sign-in, as claude.ai runs it,
+// against a Worker that builds its OAuth server at module scope (oauth-worker.ts).
+import { createHash, randomBytes } from "node:crypto"
+
+import type { Miniflare } from "miniflare"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+
+import { connectModern, type Fetchable, withHeader } from "../backend/sdk-clients.js"
+import { bundleWorker, startWorkerd, workerFetchable } from "./harness.js"
+
+const BASE = "https://mcp.test"
+const CALLBACK = "https://claude.ai/api/mcp/auth_callback"
+
+let mf: Miniflare
+
+beforeAll(async () => {
+  mf = await startWorkerd(await bundleWorker("./oauth-worker.ts"))
+}, 120_000)
+
+afterAll(async () => {
+  await mf?.dispose()
+})
+
+/** A request into the Worker, with redirects left for the test to read. */
+const send = async (path: string, init: RequestInit = {}): Promise<Response> => {
+  const response = await mf.dispatchFetch(`${BASE}${path}`, { ...init, redirect: "manual" } as never)
+  return response as unknown as Response
+}
+
+const form = (fields: Record<string, string>, headers: Record<string, string> = {}): RequestInit => ({
+  body: new URLSearchParams(fields).toString(),
+  headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+  method: "POST",
+})
+
+const locationOf = (response: Response): URL => new URL(response.headers.get("location") ?? "about:blank")
+
+const mcpAs = (token: string): Fetchable => withHeader(workerFetchable(mf), "authorization", `Bearer ${token}`)
+
+const whoami = async (token: string): Promise<string> => {
+  const client = await connectModern(mcpAs(token), new URL(`${BASE}/mcp`))
+  const result = (await client.callTool({ arguments: {}, name: "whoami" })) as { content: Array<{ text?: string }> }
+  return result.content[0]?.text ?? ""
+}
+
+describe("somamcp/oauth in workerd (no nodejs_compat)", () => {
+  it("answers an MCP call without a token with 401 and the resource metadata", async () => {
+    const res = await send("/mcp", {
+      body: JSON.stringify({ id: 1, jsonrpc: "2.0", method: "tools/list" }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    })
+    expect(res.status).toBe(401)
+    expect(res.headers.get("www-authenticate")).toContain("resource_metadata=")
+  })
+
+  it("signs in end to end, calls a tool with the upstream token, and refreshes once", async () => {
+    // Register.
+    const registered = await send("/oauth/register", {
+      body: JSON.stringify({ client_name: "Claude", redirect_uris: [CALLBACK] }),
+      headers: { "content-type": "application/json" },
+      method: "POST",
+    })
+    expect(registered.status).toBe(201)
+    const client = (await registered.json()) as { client_id: string; client_secret: string }
+
+    // Authorize: the consent page.
+    const verifier = randomBytes(32).toString("base64url")
+    const challenge = createHash("sha256").update(verifier).digest("base64url")
+    const page = await send(
+      `/oauth/authorize?${new URLSearchParams({
+        client_id: client.client_id,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        redirect_uri: CALLBACK,
+        response_type: "code",
+        state: "client-state",
+      })}`,
+    )
+    expect(page.status).toBe(200)
+    const html = await page.text()
+    const action = new URL(/<form[^>]*action="([^"]+)"/.exec(html)?.[1] ?? "about:blank")
+    const transaction = /name="transaction_id" value="([^"]+)"/.exec(html)?.[1] ?? ""
+
+    // Consent: on to the provider, with the server's own PKCE challenge.
+    const consent = await send(
+      `${action.pathname}${action.search}`,
+      form({ action: "approve", transaction_id: transaction }),
+    )
+    expect(consent.status).toBe(302)
+    const provider = locationOf(consent)
+    expect(provider.origin + provider.pathname).toBe("https://login.example/authorize")
+    expect(provider.searchParams.get("code_challenge_method")).toBe("S256")
+
+    // The provider's callback: back to the client with the server's code.
+    const callback = await send(`/oauth/callback?code=provider-code&state=${provider.searchParams.get("state") ?? ""}`)
+    expect(callback.status).toBe(302)
+    const back = locationOf(callback)
+    expect(back.origin + back.pathname).toBe(CALLBACK)
+    expect(back.searchParams.get("state")).toBe("client-state")
+
+    // Token.
+    const basic = `Basic ${Buffer.from(`${client.client_id}:${client.client_secret}`).toString("base64")}`
+    const issued = await send(
+      "/oauth/token",
+      form(
+        { code: back.searchParams.get("code") ?? "", code_verifier: verifier, grant_type: "authorization_code" },
+        { authorization: basic },
+      ),
+    )
+    expect(issued.status).toBe(200)
+    const first = (await issued.json()) as { access_token: string; refresh_token: string }
+
+    // An MCP call sees the upstream token behind the server's own.
+    expect(await whoami(first.access_token)).toBe("upstream: upstream-1")
+
+    // Refresh, once.
+    const refreshed = await send(
+      "/oauth/token",
+      form({ grant_type: "refresh_token", refresh_token: first.refresh_token }, { authorization: basic }),
+    )
+    expect(refreshed.status).toBe(200)
+    const second = (await refreshed.json()) as { access_token: string }
+    expect(await whoami(second.access_token)).toBe("upstream: upstream-2")
+
+    const replayed = await send(
+      "/oauth/token",
+      form({ grant_type: "refresh_token", refresh_token: first.refresh_token }, { authorization: basic }),
+    )
+    expect(replayed.status).toBe(400)
+    expect(await replayed.json()).toMatchObject({ error: "invalid_grant" })
+  })
+
+  it("refuses a wrong PKCE verifier", async () => {
+    const registered = (await (
+      await send("/oauth/register", {
+        body: JSON.stringify({ redirect_uris: [CALLBACK] }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      })
+    ).json()) as { client_id: string; client_secret: string }
+    const challenge = createHash("sha256").update("the-right-verifier-of-enough-length-0123456789").digest("base64url")
+    const html = await (
+      await send(
+        `/oauth/authorize?${new URLSearchParams({
+          client_id: registered.client_id,
+          code_challenge: challenge,
+          code_challenge_method: "S256",
+          redirect_uri: CALLBACK,
+          response_type: "code",
+        })}`,
+      )
+    ).text()
+    const action = new URL(/<form[^>]*action="([^"]+)"/.exec(html)?.[1] ?? "about:blank")
+    const transaction = /name="transaction_id" value="([^"]+)"/.exec(html)?.[1] ?? ""
+    const provider = locationOf(
+      await send(`${action.pathname}${action.search}`, form({ action: "approve", transaction_id: transaction })),
+    )
+    const back = locationOf(
+      await send(`/oauth/callback?code=provider-code&state=${provider.searchParams.get("state") ?? ""}`),
+    )
+    const res = await send(
+      "/oauth/token",
+      form({
+        client_id: registered.client_id,
+        client_secret: registered.client_secret,
+        code: back.searchParams.get("code") ?? "",
+        code_verifier: "a-wrong-verifier-of-enough-length-0123456789",
+        grant_type: "authorization_code",
+      }),
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ error: "invalid_grant" })
+  })
+})
