@@ -430,7 +430,7 @@ new_sqlite_classes = ["OAuthStoreObject"]
 
 `createMemoryStore` lives in one isolate, so on Workers it suits tests only: a sign-in that lands on another isolate is lost. On other runtimes, any `TokenStore` works whose `take` is one atomic operation: Redis `GETDEL`, Postgres `DELETE ... RETURNING`, DynamoDB `DeleteItem` returning the old item, or a Deno KV atomic check-and-delete.
 
-**One known gap.** A refresh takes the old refresh token, calls the provider, and then saves the new grant. If the Worker is cancelled between those steps, the user must sign in again. How often that happens on Workers is not yet measured ([#108](https://github.com/sapientsai/SomaMCP/issues/108)).
+**One known gap.** A refresh takes the old refresh token, calls the provider, and then saves the new grant. If the Worker is cancelled between those steps, the user must sign in again. How often that happens on Workers is not yet measured ([#120](https://github.com/sapientsai/SomaMCP/issues/120)).
 
 ## Content-Array Tool Returns
 

@@ -179,6 +179,51 @@ describe("calling the provider's token endpoint", () => {
     })
   })
 
+  it.each([
+    ["rejects with something that is not an Error", () => Promise.reject("socket hang up")],
+    [
+      "throws before returning a promise",
+      () => {
+        throw new TypeError("bad init")
+      },
+    ],
+  ])("reports a fetch that %s as the provider being unreachable, and logs the cause", async (_label, fetch) => {
+    const errors: unknown[][] = []
+    const result = await createUpstream(
+      {
+        authorizationEndpoint: "https://login.example/authorize",
+        clientId: "id",
+        clientSecret: "secret",
+        name: "Example",
+        tokenEndpoint: TOKEN,
+      },
+      {
+        defaultAccessTokenLifetime: 3600,
+        fetch: fetch as (url: string, init: RequestInit) => Promise<Response>,
+        logger: { error: (...a: unknown[]) => void errors.push(a) },
+      },
+    ).exchangeCode({ code: "c", redirectUri: "https://mcp.test/oauth/callback", scope: [], verifier: "v" })
+    expect(
+      result.fold(
+        (e) => e,
+        () => undefined,
+      ),
+    ).toEqual({ _tag: "ProviderUnavailable", reason: "The provider could not be reached." })
+    expect(errors[0]?.[0]).toBe("[somamcp/oauth] could not reach the token endpoint:")
+    expect(errors[0]?.[1]).not.toHaveProperty("_tag")
+  })
+
+  it("posts the form's fields as they were before the move to Http", async () => {
+    const fetch = vi.fn((_url: string, _init: RequestInit) => Promise.resolve(json({ access_token: "a" })))
+    await exchange(fetch)
+    expect(Object.fromEntries(new URLSearchParams(String(fetch.mock.calls[0]?.[1].body)))).toEqual({
+      code: "c",
+      code_verifier: "v",
+      grant_type: "authorization_code",
+      redirect_uri: "https://mcp.test/oauth/callback",
+    })
+  })
+
   it("asks for JSON, and posts a form", async () => {
     const fetch = vi.fn((_url: string, _init: RequestInit) => Promise.resolve(json({ access_token: "a" })))
     await exchange(fetch)
