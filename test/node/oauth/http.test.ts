@@ -435,6 +435,33 @@ describe("the token endpoint's client credentials", () => {
     )
     expect(await res.json()).toMatchObject({ error: "invalid_grant" })
   })
+
+  it("reads a Basic header that isn't base64 as no credentials, without throwing", async () => {
+    const env = setup()
+    const { client } = await signIn(env)
+    // With no usable Basic header, the body's client id is the one checked.
+    const res = await env.request(
+      "/oauth/token",
+      form(
+        { client_id: client.client_id, code: "nope", grant_type: "authorization_code" },
+        { authorization: "Basic !!!" },
+      ),
+    )
+    expect(await res.json()).toMatchObject({ error: "invalid_grant" })
+  })
+
+  it("decodes a Basic id and secret that hold UTF-8", async () => {
+    const env = setup()
+    const { client } = await signIn(env)
+    const res = await env.request(
+      "/oauth/token",
+      form(
+        { code: "nope", grant_type: "authorization_code" },
+        { authorization: `Basic ${Buffer.from(`${client.client_id}:sécret`).toString("base64")}` },
+      ),
+    )
+    expect(await res.json()).toMatchObject({ error: "invalid_grant" })
+  })
 })
 
 describe("request bodies", () => {

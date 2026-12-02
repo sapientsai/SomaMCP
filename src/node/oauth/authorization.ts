@@ -141,7 +141,7 @@ export const createAuthorization = (
     const method = params.code_challenge_method ?? "plain"
     /** Saves the verified request and sends the user on: to the consent page, or to the provider. */
     const begin = async (): Promise<Either<OAuthError, BrowserStep>> => {
-      const ownPkce = createPkcePair()
+      const ownPkce = await createPkcePair()
       const request: PendingAuthorization = {
         clientCallbackUrl: redirectUri,
         clientCodeChallenge: challenge.getOrElse(() => ""),

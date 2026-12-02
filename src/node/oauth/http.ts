@@ -9,6 +9,7 @@ import type { AuthChallenge, AuthRoute, ScopeChallenge } from "../../types/auth.
 import { UserError } from "../../types/core.js"
 import type { Logger } from "../../types/server.js"
 import { readBoundedText } from "../../utils/body.js"
+import { fromBase64, fromUtf8 } from "../../utils/bytes.js"
 import type { BrowserStep } from "./authorization.js"
 import { type OAuthError, toWireError, wireErrorBody } from "./errors.js"
 import { consentPage, errorPage, PAGE_SECURITY_HEADERS } from "./pages.js"
@@ -116,7 +117,7 @@ const splitCredentials = (decoded: string): { id: string; secret: string } => {
 const basicCredentials = (header: Option<string>): Option<{ id: string; secret: string }> =>
   header
     .flatMap((value) => Option(/^Basic\s+(\S+)$/i.exec(value)?.[1]))
-    .map((encoded) => Buffer.from(encoded, "base64").toString("utf-8"))
+    .flatMap((encoded) => Try(() => fromUtf8(fromBase64(encoded))).toOption())
     .filter((decoded) => decoded.includes(":"))
     .map(splitCredentials)
 

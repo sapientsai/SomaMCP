@@ -229,7 +229,12 @@ describe("revokeUser through the provider", () => {
     const store = createMemoryStore()
     const provider = azure({ tokenStorage: store })
     // The grant and its upstream tokens as the token endpoint would have saved them.
-    const jwt = createJwtSigner(BASE, "j").issue({ clientId: "c", lifetime: 3600, scope: ["openid"], use: "access" })
+    const jwt = await createJwtSigner(BASE, "j").issue({
+      clientId: "c",
+      lifetime: 3600,
+      scope: ["openid"],
+      use: "access",
+    })
     const now = new Date()
     const expiresAt = new Date(now.getTime() + 3_600_000)
     const encrypted = createEncryptedStore(store, "k", quiet)

@@ -6,11 +6,10 @@
 // bytes. Tokens issued here add `token_use`, so an access token can't stand in for a refresh
 // token or the other way round (RFC 8725 §3.12). FastMCP's tokens have none, so they are
 // accepted in either role until the first refresh replaces them.
-import { createHmac, randomBytes } from "node:crypto"
-
 import type { Either } from "functype"
-import { Left, Option, Right, Try } from "functype"
+import { Left, Option, Ref, Right, Try } from "functype"
 
+import { fromBase64Url, fromUtf8, randomBytes, toBase64Url, utf8 } from "../../utils/bytes.js"
 import { sameSecret } from "./secrets.js"
 
 export type TokenUse = "access" | "refresh"
@@ -37,16 +36,16 @@ export type TokenToIssue = {
 }
 
 export type JwtSigner = {
-  issue: (token: TokenToIssue) => { jti: string; token: string }
+  issue: (token: TokenToIssue) => Promise<{ jti: string; token: string }>
   /** The claims of a token this server issued and that has not expired, or why not. */
-  verify: (token: string) => Either<string, TokenClaims>
+  verify: (token: string) => Promise<Either<string, TokenClaims>>
 }
 
 const HEADER = { alg: "HS256", typ: "JWT" } as const
-const encodedHeader = Buffer.from(JSON.stringify(HEADER)).toString("base64url")
+const encodedHeader = toBase64Url(utf8(JSON.stringify(HEADER)))
 
 const decodeSegment = (segment: string): Option<Record<string, unknown>> =>
-  Try(() => JSON.parse(Buffer.from(segment, "base64url").toString("utf-8")) as unknown)
+  Try(() => JSON.parse(fromUtf8(fromBase64Url(segment))) as unknown)
     .toOption()
     .filter((value) => typeof value === "object" && value !== null && !Array.isArray(value))
     .map((value) => value as Record<string, unknown>)
@@ -77,12 +76,21 @@ export const usableAs =
 
 /** Signs and verifies tokens whose issuer and audience are both `issuer`, the server's base URL. */
 export const createJwtSigner = (issuer: string, secret: string): JwtSigner => {
-  const key = Buffer.from(secret, "utf8")
-  const signature = (input: string): string => createHmac("sha256", key).update(input).digest("base64url")
+  // Imported on first use, not here: workerd refuses crypto work outside a request, and a
+  // Worker builds its server at module scope.
+  const imported = Ref(Option.none<Promise<CryptoKey>>())
+  const key = (): Promise<CryptoKey> =>
+    imported.get().getOrElse(() => {
+      const made = crypto.subtle.importKey("raw", utf8(secret), { hash: "SHA-256", name: "HMAC" }, false, ["sign"])
+      imported.set(Option(made))
+      return made
+    })
+  const signature = async (input: string): Promise<string> =>
+    toBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", await key(), utf8(input))))
 
-  const issue = ({ clientId, extraClaims, lifetime, scope, use }: TokenToIssue) => {
+  const issue = async ({ clientId, extraClaims, lifetime, scope, use }: TokenToIssue) => {
     const iat = nowSeconds()
-    const jti = randomBytes(16).toString("base64url")
+    const jti = toBase64Url(randomBytes(16))
     const claims = {
       aud: issuer,
       client_id: clientId,
@@ -94,15 +102,15 @@ export const createJwtSigner = (issuer: string, secret: string): JwtSigner => {
       ...extraClaims,
       token_use: use,
     }
-    const payload = Buffer.from(JSON.stringify(claims)).toString("base64url")
-    return { jti, token: `${encodedHeader}.${payload}.${signature(`${encodedHeader}.${payload}`)}` }
+    const payload = toBase64Url(utf8(JSON.stringify(claims)))
+    return { jti, token: `${encodedHeader}.${payload}.${await signature(`${encodedHeader}.${payload}`)}` }
   }
 
-  const verify = (token: string): Either<string, TokenClaims> => {
+  const verify = async (token: string): Promise<Either<string, TokenClaims>> => {
     const segments = token.split(".")
     if (segments.length !== 3) return Left("not a JWT")
     const [header, payload, sig] = segments as [string, string, string]
-    if (!sameSecret(sig, signature(`${header}.${payload}`))) return Left("bad signature")
+    if (!sameSecret(sig, await signature(`${header}.${payload}`))) return Left("bad signature")
     const algorithm = decodeSegment(header).map((h) => h.alg)
     if (!algorithm.exists((alg) => alg === HEADER.alg)) return Left("unsupported algorithm")
     return decodeSegment(payload).fold(() => Left<string, TokenClaims>("unreadable claims"), checkClaims(issuer))

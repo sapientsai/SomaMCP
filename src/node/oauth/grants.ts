@@ -106,7 +106,13 @@ export const createGrants = (
     extra: Option<Record<string, unknown>>,
     use: TokenUse,
   ) => {
-    const issued = signer.issue({ clientId, extraClaims: extra.orUndefined(), lifetime, scope: tokens.scope, use })
+    const issued = await signer.issue({
+      clientId,
+      extraClaims: extra.orUndefined(),
+      lifetime,
+      scope: tokens.scope,
+      use,
+    })
     const grant: TokenGrant = {
       clientId,
       createdAt: new Date(),
@@ -152,7 +158,7 @@ export const createGrants = (
     )
 
   /** Why `request` may not redeem `issued`, checked before the code is spent. */
-  const redeemProblem = (issued: AuthorizationCode, request: TokenRequest): Option<OAuthError> => {
+  const redeemProblem = async (issued: AuthorizationCode, request: TokenRequest): Promise<Option<OAuthError>> => {
     if (issued.clientId !== request.clientId)
       return Option(Errors.invalidGrant("The authorization code was issued to another client."))
     if (issued.codeChallenge === "")
@@ -161,7 +167,7 @@ export const createGrants = (
     if (verifier === "") return Option(Errors.invalidRequest("The request needs a code_verifier."))
     if (issued.codeChallengeMethod === "plain" && !settings.allowPlainPkce)
       return Option(Errors.invalidGrant('The code was issued for PKCE "plain", which is no longer allowed.'))
-    if (!verifiesChallenge(verifier, issued.codeChallenge, issued.codeChallengeMethod))
+    if (!(await verifiesChallenge(verifier, issued.codeChallenge, issued.codeChallengeMethod)))
       return Option(Errors.invalidGrant("The code_verifier does not match the code_challenge."))
     return Option.none()
   }
@@ -181,10 +187,10 @@ export const createGrants = (
     const code = request.code ?? ""
     return (await records.codes.peek(code)).foldAsync<Either<OAuthError, TokenResponse>>(
       () => Left(invalidCode()),
-      (seen) =>
+      async (seen) =>
         seen._tag === "Spent"
           ? Left(usedCode())
-          : redeemProblem(seen.code, request).foldAsync<Either<OAuthError, TokenResponse>>(
+          : (await redeemProblem(seen.code, request)).foldAsync<Either<OAuthError, TokenResponse>>(
               () => claimCode(code),
               (problem) => Left(problem),
             ),
@@ -395,7 +401,10 @@ export const createGrants = (
   const retryable = (error: OAuthError): boolean => error._tag !== "SignInRefused"
 
   const refresh = async (request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
-    const claims = signer.verify(request.refreshToken ?? "").filterOrElse(usableAs("refresh"), () => "an access token")
+    const claims = (await signer.verify(request.refreshToken ?? "")).filterOrElse(
+      usableAs("refresh"),
+      () => "an access token",
+    )
     if (claims.isLeft()) return Left(Errors.invalidGrant("The refresh token is invalid or has expired."))
     const jti = claims.fold(
       () => "",
@@ -456,8 +465,7 @@ export const createGrants = (
 
   /** The upstream tokens behind one of the server's access tokens, if it is valid and current. */
   const resolve = async (bearer: string): Promise<Option<UpstreamTokens>> => {
-    const jti = signer
-      .verify(bearer)
+    const jti = (await signer.verify(bearer))
       .toOption()
       .filter(usableAs("access"))
       .map((claims) => claims.jti)

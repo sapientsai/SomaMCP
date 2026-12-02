@@ -21,7 +21,12 @@ const signedIn = async (granted: ReadonlyArray<string>) => {
     scopes: ["openid", "offline_access", "User.Read", "Mail.Send"],
     tokenStorage: store,
   })
-  const jwt = createJwtSigner(BASE, "j").issue({ clientId: "c", lifetime: 3600, scope: [...granted], use: "access" })
+  const jwt = await createJwtSigner(BASE, "j").issue({
+    clientId: "c",
+    lifetime: 3600,
+    scope: [...granted],
+    use: "access",
+  })
   const now = new Date()
   const encrypted = createEncryptedStore(store, "k", quiet)
   await encrypted.save(`mapping:${jwt.jti}`, {
