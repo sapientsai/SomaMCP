@@ -26,11 +26,16 @@ const WORKER_ENTRIES = [
   "otel/index.js",
   "gateway/index.js",
   "oauth/index.js",
+  "cloudflare/index.js",
 ]
 // The MCP client: only somamcp/gateway and somamcp/node may load it, so a server without
 // gateways never bundles it.
 const GATEWAY_CLIENT = "@modelcontextprotocol/client"
 const GATEWAY_CLIENT_ENTRIES = ["gateway/index.js", "node/index.js"]
+// Cloudflare's own modules: only somamcp/cloudflare may load them, or every other runtime
+// fails on import.
+const CLOUDFLARE = "cloudflare:"
+const CLOUDFLARE_ENTRY = "cloudflare/index.js"
 // Optional peers: only somamcp/otel may load them, or a server without one fails on import.
 const OPTIONAL_PEER = "@opentelemetry/"
 const OPTIONAL_PEER_ENTRY = "otel/index.js"
@@ -174,6 +179,14 @@ for (const entry of WORKER_ENTRIES.filter((e) => !GATEWAY_CLIENT_ENTRIES.include
     specifiers
       .filter((s) => s === GATEWAY_CLIENT || s.startsWith(`${GATEWAY_CLIENT}/`))
       .forEach((s) => problems.push(`${path} (loaded by ${entry}) imports the MCP client "${s}"`))
+  }
+}
+
+for (const entry of [...WORKER_ENTRIES, "node/index.js"].filter((e) => e !== CLOUDFLARE_ENTRY)) {
+  for (const [path, specifiers] of await closure(entry)) {
+    specifiers
+      .filter((s) => s.startsWith(CLOUDFLARE))
+      .forEach((s) => problems.push(`${path} (loaded by ${entry}) imports the Cloudflare-only "${s}"`))
   }
 }
 

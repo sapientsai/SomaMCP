@@ -13,9 +13,11 @@ import { afterEach, describe, expect, it } from "vitest"
 const SCRIPT = fileURLToPath(new URL("../../scripts/check-worker-bundle.mjs", import.meta.url))
 const run = promisify(execFile)
 
-/** A minimal dist: six worker entries and somamcp/node over one shared core chunk. */
+/** A minimal dist: seven worker entries and somamcp/node over one shared core chunk. */
 const CLEAN: Record<string, string> = {
   "backend/index.js": 'export { b } from "../core.js"\n',
+  "cloudflare/index.js":
+    'import { DurableObject } from "cloudflare:workers"\nimport { b } from "../core.js"\nexport { b, DurableObject }\n',
   "core.js":
     'export const b = 1\nexport var UserError = class extends Error { constructor(m) { super(m); this.name = "UserError" } }\n',
   "edge.js": 'export * from "./index.js"\n',
@@ -108,6 +110,23 @@ describe("check-worker-bundle", () => {
 
   it("fails Node-only code reaching somamcp/otel", async () => {
     const { code, output } = await check({ "otel/index.js": `${CLEAN["otel/index.js"]}import "node:fs"\n` })
+    expect(code).toBe(1)
+    expect(output).toContain('imports Node-only "node:fs"')
+  })
+
+  it.each([
+    ["the main entry", "index.js"],
+    ["somamcp/oauth", "oauth/index.js"],
+    ["somamcp/node", "node/index.js"],
+    ["a chunk they share", "core.js"],
+  ])("fails a Cloudflare-only module reaching %s, which would break every other runtime", async (_label, file) => {
+    const { code, output } = await check({ [file]: `import "cloudflare:workers"\n${CLEAN[file]}` })
+    expect(code).toBe(1)
+    expect(output).toContain('imports the Cloudflare-only "cloudflare:workers"')
+  })
+
+  it("fails Node-only code reaching somamcp/cloudflare", async () => {
+    const { code, output } = await check({ "cloudflare/index.js": `${CLEAN["cloudflare/index.js"]}import "node:fs"\n` })
     expect(code).toBe(1)
     expect(output).toContain('imports Node-only "node:fs"')
   })
