@@ -111,6 +111,20 @@ const failureFrom = (status: number, body: string): OAuthError =>
 const isTimeout = (cause: unknown): boolean =>
   cause instanceof Error && (cause.name === "TimeoutError" || cause.name === "AbortError")
 
+/**
+ * Holds whatever `fetch` rejected with. Http passes a rejection that has a `_tag` through as
+ * if it were its own error, so a custom fetch rejecting with `{ _tag: "HttpStatusError" }`
+ * would read as the provider's answer. Wrapped, every rejection reaches us as a NetworkError.
+ */
+const REJECTED = Symbol("somamcp/oauth/fetch-rejection")
+type Rejection = { readonly [REJECTED]: unknown }
+
+const rejection = (reason: unknown): Rejection => ({ [REJECTED]: reason })
+
+/** What `fetch` itself rejected with, or the cause as functype gave it. */
+const originalCause = (cause: unknown): unknown =>
+  typeof cause === "object" && cause !== null && REJECTED in cause ? (cause as Rejection)[REJECTED] : cause
+
 export const createUpstream = (
   config: UpstreamConfig,
   options: {
@@ -119,7 +133,13 @@ export const createUpstream = (
     logger: Pick<Logger, "error">
   },
 ): Upstream => {
-  const http = Http.client({ fetch: (input, init) => options.fetch(String(input), init ?? {}) })
+  const http = Http.client({
+    // `then` also catches a fetch that throws before it returns a promise.
+    fetch: (input, init) =>
+      Promise.resolve()
+        .then(() => options.fetch(String(input), init ?? {}))
+        .catch((reason: unknown) => Promise.reject(rejection(reason))),
+  })
   const basic = (config.clientAuthentication ?? "client_secret_basic") === "client_secret_basic"
   // RFC 6749 §2.3.1: each part is form-encoded before the pair is base64-encoded.
   const basicCredentials = toBase64(
@@ -156,8 +176,17 @@ export const createUpstream = (
       options.logger.error("[somamcp/oauth] could not reach the token endpoint:", cause)
       return OAuthError.providerUnavailable("The provider could not be reached.")
     }
-    const failure = (error: HttpError): OAuthError =>
-      error._tag === "HttpStatusError" ? failureFrom(error.status, error.body) : unreachable(error.cause)
+    const failure = (error: HttpError): OAuthError => {
+      switch (error._tag) {
+        case "HttpStatusError":
+          return failureFrom(error.status, error.body)
+        case "NetworkError":
+          return unreachable(originalCause(error.cause))
+        default:
+          // parseAs "raw" decodes nothing, so this is never reached.
+          return unreachable(error)
+      }
+    }
 
     // TODO(jordanburke/functype#686): pass the URLSearchParams itself once Http sends it as a form.
     // Until then Http would send it as JSON, so it goes as a string with its content type set here.
