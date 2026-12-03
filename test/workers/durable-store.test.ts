@@ -2,6 +2,7 @@
 // share one object class, as two isolates of a deployed Worker would: a sign-in started on one
 // is finished on the other, which a per-isolate memory store can't do.
 import { createHash, randomBytes } from "node:crypto"
+import { request as httpRequest } from "node:http"
 
 import { Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
@@ -120,58 +121,70 @@ describe("the Durable Object store", () => {
   })
 })
 
+type Tokens = { access_token: string; refresh_token: string }
+
+/** A client registered on one Worker and signed in across both, as in the test below. */
+const signIn = async (): Promise<{
+  first: Tokens
+  code: string
+  tokenRequest: (f: Record<string, string>) => RequestInit
+  verifier: string
+}> => {
+  const registered = await send("a", `${BASE}/oauth/register`, {
+    body: JSON.stringify({ client_name: "Claude", redirect_uris: [CALLBACK] }),
+    headers: { "content-type": "application/json" },
+    method: "POST",
+  })
+  expect(registered.status).toBe(201)
+  const client = (await registered.json()) as { client_id: string; client_secret: string }
+
+  const verifier = randomBytes(32).toString("base64url")
+  const challenge = createHash("sha256").update(verifier).digest("base64url")
+  const page = await send(
+    "b",
+    `${BASE}/oauth/authorize?${new URLSearchParams({
+      client_id: client.client_id,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      redirect_uri: CALLBACK,
+      response_type: "code",
+      state: "client-state",
+    })}`,
+  )
+  expect(page.status).toBe(200)
+  const html = await page.text()
+  const action = new URL(/<form[^>]*action="([^"]+)"/.exec(html)?.[1] ?? "about:blank")
+  const transaction = /name="transaction_id" value="([^"]+)"/.exec(html)?.[1] ?? ""
+
+  const consent = await send(
+    "a",
+    `${BASE}${action.pathname}${action.search}`,
+    form({ action: "approve", transaction_id: transaction }),
+  )
+  expect(consent.status).toBe(302)
+  const state = locationOf(consent).searchParams.get("state") ?? ""
+
+  const callback = await send("b", `${BASE}/oauth/callback?code=provider-code&state=${state}`)
+  expect(callback.status).toBe(302)
+  const code = locationOf(callback).searchParams.get("code") ?? ""
+
+  const basic = `Basic ${Buffer.from(`${client.client_id}:${client.client_secret}`).toString("base64")}`
+  const tokenRequest = (fields: Record<string, string>): RequestInit => {
+    const init = form(fields)
+    return { ...init, headers: { ...(init.headers as Record<string, string>), authorization: basic } }
+  }
+  const issued = await send(
+    "a",
+    `${BASE}/oauth/token`,
+    tokenRequest({ code, code_verifier: verifier, grant_type: "authorization_code" }),
+  )
+  expect(issued.status).toBe(200)
+  return { code, first: (await issued.json()) as Tokens, tokenRequest, verifier }
+}
+
 describe("somamcp/oauth on the Durable Object store", () => {
   it("signs in on one Worker and finishes, calls and refreshes on the other", async () => {
-    const registered = await send("a", `${BASE}/oauth/register`, {
-      body: JSON.stringify({ client_name: "Claude", redirect_uris: [CALLBACK] }),
-      headers: { "content-type": "application/json" },
-      method: "POST",
-    })
-    expect(registered.status).toBe(201)
-    const client = (await registered.json()) as { client_id: string; client_secret: string }
-
-    const verifier = randomBytes(32).toString("base64url")
-    const challenge = createHash("sha256").update(verifier).digest("base64url")
-    const page = await send(
-      "b",
-      `${BASE}/oauth/authorize?${new URLSearchParams({
-        client_id: client.client_id,
-        code_challenge: challenge,
-        code_challenge_method: "S256",
-        redirect_uri: CALLBACK,
-        response_type: "code",
-        state: "client-state",
-      })}`,
-    )
-    expect(page.status).toBe(200)
-    const html = await page.text()
-    const action = new URL(/<form[^>]*action="([^"]+)"/.exec(html)?.[1] ?? "about:blank")
-    const transaction = /name="transaction_id" value="([^"]+)"/.exec(html)?.[1] ?? ""
-
-    const consent = await send(
-      "a",
-      `${BASE}${action.pathname}${action.search}`,
-      form({ action: "approve", transaction_id: transaction }),
-    )
-    expect(consent.status).toBe(302)
-    const state = locationOf(consent).searchParams.get("state") ?? ""
-
-    const callback = await send("b", `${BASE}/oauth/callback?code=provider-code&state=${state}`)
-    expect(callback.status).toBe(302)
-    const code = locationOf(callback).searchParams.get("code") ?? ""
-
-    const basic = `Basic ${Buffer.from(`${client.client_id}:${client.client_secret}`).toString("base64")}`
-    const tokenRequest = (fields: Record<string, string>): RequestInit => {
-      const init = form(fields)
-      return { ...init, headers: { ...(init.headers as Record<string, string>), authorization: basic } }
-    }
-    const issued = await send(
-      "a",
-      `${BASE}/oauth/token`,
-      tokenRequest({ code, code_verifier: verifier, grant_type: "authorization_code" }),
-    )
-    expect(issued.status).toBe(200)
-    const first = (await issued.json()) as { access_token: string; refresh_token: string }
+    const { code, first, tokenRequest, verifier } = await signIn()
 
     // The same code again, on the other Worker: already taken.
     const replayed = await send(
@@ -200,4 +213,39 @@ describe("somamcp/oauth on the Durable Object store", () => {
     const second = (await refreshed.json()) as { access_token: string }
     expect(await whoami("a", second.access_token)).toBe("upstream: upstream-2")
   })
+
+  it("gives a client that hung up during a refresh the same answer when it retries", async () => {
+    const { first, tokenRequest } = await signIn()
+    const refresh = tokenRequest({ grant_type: "refresh_token", refresh_token: first.refresh_token })
+    await op({ op: "refreshDelay", value: 1000 })
+    // A raw socket, so the client can drop the connection while the provider is still answering.
+    const url = await mf.ready
+    await new Promise<void>((done) => {
+      const req = httpRequest(new URL("/oauth/token", url), {
+        headers: { ...(refresh.headers as Record<string, string>), host: "mcp.test" },
+        method: "POST",
+      })
+      req.on("error", () => {})
+      req.end(refresh.body as string)
+      setTimeout(() => {
+        req.destroy()
+        done()
+      }, 300)
+    })
+    // workerd finishes the refresh after the hang-up; the client only ever saw the old token.
+    await new Promise((done) => setTimeout(done, 1500))
+    await op({ op: "refreshDelay", value: 0 })
+
+    const retried = await send("b", `${BASE}/oauth/token`, refresh)
+    expect(retried.status).toBe(200)
+    const second = (await retried.json()) as Tokens
+    const again = await send("a", `${BASE}/oauth/token`, refresh)
+    expect(await again.json()).toEqual(second)
+    const next = await send(
+      "b",
+      `${BASE}/oauth/token`,
+      tokenRequest({ grant_type: "refresh_token", refresh_token: second.refresh_token }),
+    )
+    expect(next.status).toBe(200)
+  }, 30_000)
 })

@@ -6,6 +6,12 @@
 // `take`; a refresh that fails puts its token back, so the client can retry it, unless it
 // failed because `acceptSignIn` now refuses the account.
 //
+// A refresh that succeeds keeps its answer for a minute under the token it used up. A client
+// whose connection dropped before the answer arrived still holds only that token; sent again
+// within the minute, it gets the same answer instead of `invalid_grant` and a lost sign-in.
+// Measured in workerd: the Worker finished the refresh after the client hung up, so keeping
+// the Worker alive would not have helped (#120).
+//
 // With `widenScopesOnRefresh`, a refresh asks the provider for the server's whole list when the grant
 // lacks some of it, so scopes added to the list reach people already signed in. Only the server
 // widens: a client that names a scope is still held to its grant.
@@ -65,6 +71,9 @@ export type GrantSettings = {
 const DECLINED_WIDENING_TTL = 86_400
 
 const REVOKED = "This sign-in was revoked. Sign in again."
+
+/** How long a used refresh token still gets its refresh's answer, for a client that never received it. */
+const REFRESH_RETRY_WINDOW = 60
 
 /** Provider errors that say nothing about consent, so a refusal with one is not remembered. */
 const TRANSIENT = ["server_error", "temporarily_unavailable"]
@@ -411,10 +420,37 @@ export const createGrants = (
       (c) => c.jti,
     )
     return (await records.grants.take(jti)).foldAsync<Either<OAuthError, TokenResponse>>(
-      () => Left(Errors.invalidGrant("The refresh token was already used or has expired.")),
+      () => answerAgain(jti, request),
       (grant) => refreshGrant(grant, request),
     )
   }
+
+  /**
+   * A used refresh token sent again within the window: the same answer, to the same client, while
+   * its access token still resolves, so a revocation since then is not undone. A refresh still in
+   * flight has no answer yet, so a repeat during it is refused and the provider is asked once.
+   */
+  const answerAgain = async (jti: string, request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
+    const used = (): Either<OAuthError, TokenResponse> =>
+      Left(Errors.invalidGrant("The refresh token was already used or has expired."))
+    const answer = (await records.refreshed.find(jti)).filter(
+      (a) => request.clientId === "" || request.clientId === a.clientId,
+    )
+    return answer.foldAsync(
+      () => used(),
+      async (a) =>
+        (await resolve(a.response.access_token)).fold(
+          () => used(),
+          () => Right<OAuthError, TokenResponse>(a.response),
+        ),
+    )
+  }
+
+  /** Saving it never fails the refresh: at worst a client that missed the answer signs in again. */
+  const keepAnswer = (jti: string, clientId: string, response: TokenResponse): Promise<void> =>
+    records.refreshed.save(jti, { clientId, response }, REFRESH_RETRY_WINDOW).catch((error: unknown) => {
+      logger.error("[somamcp/oauth] could not keep a refresh's answer for a client that misses it:", error)
+    })
 
   /** Refreshes a grant this caller took, putting it back when the refresh fails in a way that may be retried. */
   const refreshGrant = async (grant: TokenGrant, request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
@@ -450,7 +486,8 @@ export const createGrants = (
       async (result) => {
         await result.fold(
           (error) => (retryable(error) ? putBack() : Promise.resolve()),
-          () => keepClient(grant.clientId),
+          (response) =>
+            Promise.all([keepAnswer(grant.jti, grant.clientId, response), keepClient(grant.clientId)]).then(() => {}),
         )
         return result
       },
