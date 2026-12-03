@@ -6,9 +6,9 @@
 // `take`; a refresh that fails puts its token back, so the client can retry it, unless it
 // failed because `acceptSignIn` now refuses the account.
 //
-// A refresh that succeeds keeps its answer for a minute under the token it used up. A client
-// whose connection dropped before the answer arrived still holds only that token; sent again
-// within the minute, it gets the same answer instead of `invalid_grant` and a lost sign-in.
+// A refresh that succeeds keeps its answer for `refreshRetryWindow` (a minute) under the token it
+// used up. A client whose connection dropped before the answer arrived still holds only that
+// token; sent again within the window, it gets the same answer instead of `invalid_grant` and a lost sign-in.
 // Measured in workerd: the Worker finished the refresh after the client hung up, so keeping
 // the Worker alive would not have helped (#120).
 //
@@ -55,6 +55,8 @@ export type GrantSettings = {
   allowPlainPkce: boolean
   /** For upstream tokens that came without an `expires_in`. */
   defaultAccessTokenLifetime: number
+  /** Seconds a used refresh token still gets its refresh's answer; 0 keeps none. */
+  refreshRetryWindow: number
   /** For upstream refresh tokens that came without a `refresh_expires_in`. */
   refreshTokenLifetime: number
   /** The server's scopes: the openid and offline_access a refresh may ask for again, and the list it widens to. */
@@ -71,9 +73,6 @@ export type GrantSettings = {
 const DECLINED_WIDENING_TTL = 86_400
 
 const REVOKED = "This sign-in was revoked. Sign in again."
-
-/** How long a used refresh token still gets its refresh's answer, for a client that never received it. */
-const REFRESH_RETRY_WINDOW = 60
 
 /** Provider errors that say nothing about consent, so a refusal with one is not remembered. */
 const TRANSIENT = ["server_error", "temporarily_unavailable"]
@@ -448,9 +447,11 @@ export const createGrants = (
 
   /** Saving it never fails the refresh: at worst a client that missed the answer signs in again. */
   const keepAnswer = (jti: string, clientId: string, response: TokenResponse): Promise<void> =>
-    records.refreshed.save(jti, { clientId, response }, REFRESH_RETRY_WINDOW).catch((error: unknown) => {
-      logger.error("[somamcp/oauth] could not keep a refresh's answer for a client that misses it:", error)
-    })
+    settings.refreshRetryWindow === 0
+      ? Promise.resolve()
+      : records.refreshed.save(jti, { clientId, response }, settings.refreshRetryWindow).catch((error: unknown) => {
+          logger.error("[somamcp/oauth] could not keep a refresh's answer for a client that misses it:", error)
+        })
 
   /** Refreshes a grant this caller took, putting it back when the refresh fails in a way that may be retried. */
   const refreshGrant = async (grant: TokenGrant, request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {

@@ -67,6 +67,12 @@ export type Lifetimes = {
  *   stored tokens do not survive a restart; `false` stores them unencrypted.
  * - `jwtSigningKey` — signs issued tokens. Unset generates one per process, so tokens stop
  *   working on restart.
+ * - `refreshRetryWindow` — seconds after a refresh during which its used refresh token, sent
+ *   again by the same client (or by a request naming none), gets the same answer instead of
+ *   `invalid_grant`. It saves the sign-in of a client whose connection dropped before the answer
+ *   arrived, and costs single use for that long: whoever holds the used token gets the live
+ *   ones. Defaults to 60; `0` turns it off. Floored to whole seconds, so a value below 1 also
+ *   turns it off. Creating the server throws on a negative or non-finite value.
  * - `refuseRegistration` — asked before each `/oauth/register`; a `Response` refuses it. See
  *   the field.
  * - `scopes` — the most the server asks the provider for. A client's `scope` narrows the list
@@ -96,6 +102,7 @@ export type OAuthProxyConfig = {
   jwtSigningKey?: string
   lifetimes?: Lifetimes
   logger?: Pick<Logger, "error" | "warn">
+  refreshRetryWindow?: number
   /**
    * Asked before each `/oauth/register`, with the request: a `Response` refuses the
    * registration and is served as-is, so it can set its own status and `Retry-After`; nothing
@@ -135,6 +142,9 @@ const DEFAULTS = {
   transaction: 600,
   unclaimedClient: 86_400,
 } as const
+
+/** How long a used refresh token still gets its refresh's answer, unless `refreshRetryWindow` says otherwise. */
+const DEFAULT_REFRESH_RETRY_WINDOW = 60
 
 /**
  * @interop Refused when the server is created, so a pattern that would let a client register a
@@ -200,6 +210,16 @@ const required = (name: string): never => {
 const checkSigningKey = (key: string | undefined): void => {
   if (key === "")
     throw new Error("[somamcp/oauth] jwtSigningKey is empty. Set a random key, or leave it unset to generate one.")
+}
+
+/** @interop Refused when the server is created: the factory has no other way to report a bad config. */
+const retryWindowOrThrow = (seconds: number | undefined): number => {
+  const window = seconds ?? DEFAULT_REFRESH_RETRY_WINDOW
+  if (!Number.isFinite(window) || window < 0)
+    throw new Error(
+      `[somamcp/oauth] refreshRetryWindow must be zero or more seconds, not ${String(seconds)}. Set 0 to turn it off.`,
+    )
+  return Math.floor(window)
 }
 
 export const createAuthorizationServer = (config: OAuthProxyConfig, platform: Platform) => {
@@ -307,6 +327,7 @@ export const createAuthorizationServer = (config: OAuthProxyConfig, platform: Pl
       acceptSignIn,
       allowPlainPkce,
       defaultAccessTokenLifetime: lifetimes.accessToken,
+      refreshRetryWindow: retryWindowOrThrow(config.refreshRetryWindow),
       refreshTokenLifetime: lifetimes.refreshToken,
       scopeKey: config.upstream.scopeKey ?? ((scope) => scope),
       scopes: config.scopes,

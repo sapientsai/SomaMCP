@@ -361,6 +361,38 @@ describe("refreshing", () => {
     })
   })
 
+  it("gives the answer again to a request that names no client, as a refresh without one is allowed", async () => {
+    const { clientId, server, tokens } = await signedIn()
+    const first = right(await refreshWith(server, clientId, tokens.refresh_token ?? ""))
+    expect(right(await refreshWith(server, "", tokens.refresh_token ?? ""))).toEqual(first)
+  })
+
+  it("keeps no answer when refreshRetryWindow is 0", async () => {
+    const { clientId, saves, server, tokens } = await signedIn({ refreshRetryWindow: 0 })
+    right(await refreshWith(server, clientId, tokens.refresh_token ?? ""))
+    expect(saves.filter((s) => s.key.startsWith("refreshed:"))).toEqual([])
+    expect(left(await refreshWith(server, clientId, tokens.refresh_token ?? ""))).toMatchObject({
+      reason: "The refresh token was already used or has expired.",
+    })
+  })
+
+  it("keeps the answer for refreshRetryWindow seconds", async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] })
+    const { clientId, saves, server, tokens } = await signedIn({ refreshRetryWindow: 5.9 })
+    right(await refreshWith(server, clientId, tokens.refresh_token ?? ""))
+    expect(saves.filter((s) => s.key.startsWith("refreshed:")).map((s) => s.ttl)).toEqual([5])
+    vi.setSystemTime(Date.now() + 4_000)
+    expect((await refreshWith(server, clientId, tokens.refresh_token ?? "")).isRight()).toBe(true)
+    vi.setSystemTime(Date.now() + 2_000)
+    expect((await refreshWith(server, clientId, tokens.refresh_token ?? "")).isLeft()).toBe(true)
+  })
+
+  it.each([-1, Number.NaN, Number.POSITIVE_INFINITY])("refuses refreshRetryWindow %s when created", (window) => {
+    expect(() => setup({ refreshRetryWindow: window })).toThrow(
+      `[somamcp/oauth] refreshRetryWindow must be zero or more seconds, not ${String(window)}. Set 0 to turn it off.`,
+    )
+  })
+
   it("keeps a refresh's answer only for the client it was issued to", async () => {
     const { clientId, server, tokens } = await signedIn()
     right(await refreshWith(server, clientId, tokens.refresh_token ?? ""))
