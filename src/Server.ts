@@ -1,5 +1,5 @@
 import { Ref } from "functype"
-import type { Hono } from "hono"
+import type { ExecutionContext, Hono } from "hono"
 
 import { registerArtifacts } from "./artifacts/ArtifactManager.js"
 import { createDashboardArtifact } from "./artifacts/DashboardArtifact.js"
@@ -290,8 +290,8 @@ export const createServerCore = <T extends SessionAuth = SessionAuth>(
       tools.forEach((tool) => addTool(tool))
     },
 
-    fetch: async (request: Request): Promise<Response> =>
-      backend.fetch ? backend.fetch(request) : backend.getApp().fetch(request),
+    fetch: async (request: Request, env?: object, ctx?: ExecutionContext): Promise<Response> =>
+      backend.fetch ? backend.fetch(request, env, ctx) : backend.getApp().fetch(request, env, ctx),
 
     getApp: (): Hono => backend.getApp(),
 

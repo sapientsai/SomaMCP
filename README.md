@@ -64,7 +64,9 @@ import { createServer } from "somamcp"
 const server = createServer({ name: "my-worker", version: "1.0.0" })
 // ...addTool as above
 
-export default { fetch: (request: Request) => server.fetch(request) }
+export default {
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => server.fetch(request, env, ctx),
+}
 ```
 
 ## Instructions
@@ -408,7 +410,9 @@ const server = createServer({
   version: "1.0.0",
 })
 
-export default { fetch: (request: Request) => server.fetch(request) }
+export default {
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => server.fetch(request, env, ctx),
+}
 ```
 
 ```toml
@@ -430,7 +434,7 @@ new_sqlite_classes = ["OAuthStoreObject"]
 
 `createMemoryStore` lives in one isolate, so on Workers it suits tests only: a sign-in that lands on another isolate is lost. On other runtimes, any `TokenStore` works whose `take` is one atomic operation: Redis `GETDEL`, Postgres `DELETE ... RETURNING`, DynamoDB `DeleteItem` returning the old item, or a Deno KV atomic check-and-delete.
 
-**A dropped refresh.** A refresh token works once, but for 60 seconds after a refresh the server gives the same answer again when the used token comes back from the same client, or from a request that names no client. A client whose connection dropped before the answer arrived still holds only the old token, so its retry gets the new tokens instead of a lost sign-in. The cost is single use for that window: whoever holds the used token gets the live ones, unless the user was revoked since. A repeat while the first refresh is still running is refused, so the provider is asked once. Set `refreshRetryWindow` to change the 60 seconds (floored to whole seconds), or to `0` to turn it off. One case is still open: if the Worker is stopped after it takes the old token and before it saves the new one, the user must sign in again. Local workerd finished the refresh after the client hung up; whether Cloudflare always does is not measured ([#120](https://github.com/sapientsai/SomaMCP/issues/120)).
+**A dropped refresh.** A refresh token works once, but for 60 seconds after a refresh the server gives the same answer again when the used token comes back from the same client, or from a request that names no client. A client whose connection dropped before the answer arrived still holds only the old token, so its retry gets the new tokens instead of a lost sign-in. The cost is single use for that window: whoever holds the used token gets the live ones, unless the user was revoked since. A repeat while the first refresh is still running is refused, so the provider is asked once. Set `refreshRetryWindow` to change the 60 seconds (floored to whole seconds), or to `0` to turn it off. Pass `ctx` to `server.fetch`, as above: the token endpoint hands its work to `ctx.waitUntil`, which Cloudflare honors for up to 30 seconds after a client disconnects, so a hang-up doesn't stop a refresh between taking the old token and keeping its answer. Without `ctx`, Cloudflare may cancel that work, and the user must sign in again. A Worker killed outright in that moment, by eviction or a CPU limit, still loses the sign-in ([#120](https://github.com/sapientsai/SomaMCP/issues/120)).
 
 ## Content-Array Tool Returns
 
@@ -707,7 +711,9 @@ const server = createServer({
   build: { commit: "abc123", environment: "production" },
 })
 
-export default { fetch: (request: Request) => server.fetch(request) }
+export default {
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => server.fetch(request, env, ctx),
+}
 ```
 
 `server.fetch` serves both the MCP endpoint and every artifact/route you register, so `/health`, `/info`, and `/dashboard` work as they do on Node.

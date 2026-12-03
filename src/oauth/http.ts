@@ -107,6 +107,21 @@ const tooLarge = (): Response =>
 const formDecode = (part: string): string =>
   Try(() => decodeURIComponent(part.replace(/\+/g, " "))).getOrElse(() => part)
 
+/**
+ * `work`, handed to the runtime's `waitUntil` when the request has one (Workers), so a client
+ * that hangs up doesn't stop it partway. A token request takes the code or refresh token
+ * before it calls the provider; stopped between that and saving what it issued, the sign-in
+ * is lost. Kept alive, a refresh finishes and keeps its answer for `refreshRetryWindow`, and
+ * the client's retry gets it (#120). Hono's `executionCtx` throws where there is none (Node).
+ */
+const keptAlive = <A>(c: Context, work: Promise<A>): Promise<A> => {
+  Try(() => c.executionCtx)
+    .toOption()
+    // The handler awaits `work` and answers its failure; the runtime needs only to wait.
+    .forEach((ctx) => ctx.waitUntil(work.catch(() => undefined)))
+  return work
+}
+
 /** `id:secret` split at the first colon, each part form-decoded (RFC 6749 §2.3.1). */
 const splitCredentials = (decoded: string): { id: string; secret: string } => {
   const at = decoded.indexOf(":")
@@ -253,14 +268,17 @@ export const createOAuthRoutes = (
               const form = new URLSearchParams(body)
               const basic = basicCredentials(Option(c.req.header("authorization")))
               const field = (name: string): Option<string> => Option(form.get(name)).filter((v) => v !== "")
-              const issued = await server.token({
-                clientId: basic.map((b) => b.id).getOrElse(() => form.get("client_id") ?? ""),
-                code: field("code").orUndefined(),
-                codeVerifier: field("code_verifier").orUndefined(),
-                grantType: form.get("grant_type") ?? "",
-                refreshToken: field("refresh_token").orUndefined(),
-                scope: field("scope").orUndefined(),
-              })
+              const issued = await keptAlive(
+                c,
+                server.token({
+                  clientId: basic.map((b) => b.id).getOrElse(() => form.get("client_id") ?? ""),
+                  code: field("code").orUndefined(),
+                  codeVerifier: field("code_verifier").orUndefined(),
+                  grantType: form.get("grant_type") ?? "",
+                  refreshToken: field("refresh_token").orUndefined(),
+                  scope: field("scope").orUndefined(),
+                }),
+              )
               return issued.fold(
                 (error) => errorJson(error, NO_STORE),
                 (tokens) => json(tokens, 200, NO_STORE),

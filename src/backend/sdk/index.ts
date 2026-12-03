@@ -1,6 +1,6 @@
 import { createMcpHandler, type McpHttpHandler, type Transport } from "@modelcontextprotocol/server"
 import { type Either, Map, Option, Ref, Try, Tuple, type Wire } from "functype"
-import { type Context as HonoContext, Hono, type MiddlewareHandler } from "hono"
+import { type Context as HonoContext, type ExecutionContext, Hono, type MiddlewareHandler } from "hono"
 import { cors } from "hono/cors"
 
 import { heldScopes, missingScopes } from "../../auth/access.js"
@@ -383,7 +383,8 @@ export const buildSdkBackend = <T extends SessionAuth = SessionAuth>(
       put(tools, tool.name, tool as unknown as AnyTool<T>)
     },
 
-    fetch: async (request: Request): Promise<Response> => app.fetch(request),
+    fetch: async (request: Request, env?: object, ctx?: ExecutionContext): Promise<Response> =>
+      app.fetch(request, env, ctx),
     getApp: (): Hono => app,
 
     // Stateless serving has no connections to report.

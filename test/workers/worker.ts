@@ -1,6 +1,7 @@
 // A Worker built from the main entry, for workerd.test.ts. It touches what a real
 // server does on Workers: auth, schemas, content helpers, errors, resources, the
 // info tool, and the health route.
+import type { ExecutionContext } from "hono"
 import { z } from "zod"
 
 import { createServer, getRequestHeader, imageContent, UserError } from "../../src/index.js"
@@ -62,4 +63,6 @@ server.addResource({
   uri: "memo://a",
 })
 
-export default { fetch: (request: Request): Promise<Response> => server.fetch(request) }
+export default {
+  fetch: (request: Request, env: object, ctx: ExecutionContext): Promise<Response> => server.fetch(request, env, ctx),
+}

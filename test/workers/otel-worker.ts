@@ -9,6 +9,7 @@ import {
   trace,
   type Tracer,
 } from "@opentelemetry/api"
+import type { ExecutionContext } from "hono"
 
 import { createServer } from "../../src/index.js"
 import { createOtelTracer, otelContextFrom } from "../../src/otel/index.js"
@@ -89,4 +90,6 @@ server.addTool({
   name: "spans",
 })
 
-export default { fetch: (request: Request): Promise<Response> => server.fetch(request) }
+export default {
+  fetch: (request: Request, env: object, ctx: ExecutionContext): Promise<Response> => server.fetch(request, env, ctx),
+}

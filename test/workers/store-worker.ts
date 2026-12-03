@@ -2,6 +2,7 @@
 // provider and store are built at module scope, as a real Worker does. Host store.test runs
 // raw store operations, so the test can check the store itself.
 import { env } from "cloudflare:workers"
+import type { ExecutionContext } from "hono"
 import { z } from "zod"
 
 import { createDurableObjectStore, type OAuthStoreNamespace, OAuthStoreObject } from "../../src/cloudflare/index.js"
@@ -111,8 +112,8 @@ const runOp = async ({ op, key = "", value, ttl, sharded: useShards, count = 1 }
 export { OAuthStoreObject }
 
 export default {
-  fetch: async (request: Request): Promise<Response> => {
-    if (new URL(request.url).host !== "store.test") return server.fetch(request)
+  fetch: async (request: Request, workerEnv: object, ctx: ExecutionContext): Promise<Response> => {
+    if (new URL(request.url).host !== "store.test") return server.fetch(request, workerEnv, ctx)
     const result = await runOp((await request.json()) as Op)
     return Response.json({ result: result ?? null })
   },
