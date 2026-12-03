@@ -31,8 +31,12 @@ const namespace = env.OAUTH_STORE as OAuthStoreNamespace
 const store = createDurableObjectStore({ namespace })
 const sharded = createDurableObjectStore({ name: "sharded", namespace, shards: 4 })
 
+/** How long the provider takes to answer a refresh; the test sets it to hang up partway. */
+let refreshDelayMs = 0
+
 const upstream = async (_url: string, init: RequestInit): Promise<Response> => {
   const refreshed = new URLSearchParams(String(init.body)).get("grant_type") === "refresh_token"
+  if (refreshed && refreshDelayMs > 0) await new Promise((done) => setTimeout(done, refreshDelayMs))
   return Response.json({
     access_token: refreshed ? "upstream-2" : "upstream-1",
     expires_in: 3600,
@@ -94,6 +98,9 @@ const runOp = async ({ op, key = "", value, ttl, sharded: useShards, count = 1 }
       return Promise.all(Array.from({ length: count }, () => target.take(key)))
     case "rows":
       return testObject().rows()
+    case "refreshDelay":
+      refreshDelayMs = Number(value)
+      return refreshDelayMs
     case "plantExpired":
       return testObject().plantExpired(key)
     default:

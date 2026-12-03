@@ -172,9 +172,11 @@ describe("compatibility with what fastmcp 4.22.10 stored and issued", () => {
       })
       const upstream = await providers[0]?.upstreamTokens(tokens.access_token)
       expect(upstream?.accessToken).toBe(fixture.upstreamTokenResponses[1]?.access_token)
+      // Sent again within the minute, it gets the same answer, and the provider is not asked again.
       const reused = await token(refresh)
-      expect(reused.status).toBe(400)
-      expect(await reused.json()).toMatchObject({ error: "invalid_grant" })
+      expect(reused.status).toBe(200)
+      expect(await reused.json()).toEqual(tokens)
+      expect(state.calls).toHaveLength(1)
     })
 
     it("reject an access token signed with another key", async () => {

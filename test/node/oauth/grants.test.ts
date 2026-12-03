@@ -346,13 +346,48 @@ describe("refreshing", () => {
     expect((await server.resolve(next.access_token)).orUndefined()?.accessToken).toBe("access-2")
   })
 
-  it("accepts a refresh token once", async () => {
-    const { clientId, server, tokens } = await signedIn()
-    expect((await refreshWith(server, clientId, tokens.refresh_token ?? "")).isRight()).toBe(true)
+  it("uses a refresh token once: a repeat within a minute gets the same answer, and one after is refused", async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] })
+    const { clientId, provider, server, tokens } = await signedIn()
+    const first = right(await refreshWith(server, clientId, tokens.refresh_token ?? ""))
+    const calls = provider.requests.length
+    vi.setSystemTime(Date.now() + 59_000)
+    expect(right(await refreshWith(server, clientId, tokens.refresh_token ?? ""))).toEqual(first)
+    expect(provider.requests).toHaveLength(calls)
+    vi.setSystemTime(Date.now() + 2_000)
     expect(left(await refreshWith(server, clientId, tokens.refresh_token ?? ""))).toEqual({
       _tag: "InvalidGrant",
       reason: "The refresh token was already used or has expired.",
     })
+  })
+
+  it("keeps a refresh's answer only for the client it was issued to", async () => {
+    const { clientId, server, tokens } = await signedIn()
+    right(await refreshWith(server, clientId, tokens.refresh_token ?? ""))
+    const other = await register(server)
+    expect(left(await refreshWith(server, other.client_id, tokens.refresh_token ?? ""))).toMatchObject({
+      reason: "The refresh token was already used or has expired.",
+    })
+    expect((await refreshWith(server, clientId, tokens.refresh_token ?? "")).isRight()).toBe(true)
+  })
+
+  it("still refreshes when the store can't keep the answer, and logs it", async () => {
+    const inner = createMemoryStore()
+    const errors: unknown[][] = []
+    const failing: TokenStore = {
+      ...inner,
+      save: (key, value, ttl) =>
+        key.startsWith("refreshed:") ? Promise.reject(new Error("disk full")) : inner.save(key, value, ttl),
+    }
+    const env = setup({ logger: { error: (...args) => errors.push(args), warn: () => {} }, store: failing })
+    const { client_id } = await register(env.server)
+    const tokens = await issueTokens(env.server, client_id)
+    expect((await refreshWith(env.server, client_id, tokens.refresh_token ?? "")).isRight()).toBe(true)
+    expect(errors.map((e) => String(e[0]))).toEqual([
+      "[somamcp/oauth] could not keep a refresh's answer for a client that misses it:",
+    ])
+    expect(left(await refreshWith(env.server, client_id, tokens.refresh_token ?? ""))._tag).toBe("InvalidGrant")
+    inner.close?.()
   })
 
   it("lets exactly one of several concurrent refreshes through", async () => {
@@ -511,7 +546,8 @@ describe("refreshing", () => {
     const second = right(await refreshWith(server, clientId, tokens.refresh_token ?? ""))
     const third = right(await refreshWith(server, clientId, second.refresh_token ?? ""))
     expect((await server.resolve(third.access_token)).orUndefined()?.accessToken).toBe("access-3")
-    expect(left(await refreshWith(server, clientId, second.refresh_token ?? ""))._tag).toBe("InvalidGrant")
+    // Used again within the minute: the answer it already got, not a fourth pair.
+    expect(right(await refreshWith(server, clientId, second.refresh_token ?? ""))).toEqual(third)
   })
 
   it("works on a store without an atomic take", async () => {
@@ -1222,6 +1258,17 @@ describe("revokeUser", () => {
       status: 400,
     })
     expect(provider.requests).toHaveLength(calls)
+  })
+
+  it("does not give a refresh's answer again once the user is revoked", async () => {
+    const { clientId, provider, server, tokens } = await signedIn()
+    provider.queue(answer({ sub: "user-1" }, 2))
+    right(await refreshWith(server, clientId, tokens.refresh_token ?? ""))
+    expect((await refreshWith(server, clientId, tokens.refresh_token ?? "")).isRight()).toBe(true)
+    await server.revokeUser("user-1")
+    expect(left(await refreshWith(server, clientId, tokens.refresh_token ?? ""))).toMatchObject({
+      reason: "The refresh token was already used or has expired.",
+    })
   })
 
   it("spends the refresh token, so a retry is told it was used", async () => {

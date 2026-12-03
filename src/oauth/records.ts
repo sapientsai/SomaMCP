@@ -4,8 +4,8 @@
 // stores, so a store it wrote reads here and the reverse, and a server moved off FastMCP
 // keeps every user signed in. test/node/oauth-compat.test.ts and
 // test/fixtures/fastmcp-4.22.10-oauth/xcheck.mjs hold it in place: change a field name or a
-// prefix here and they fail. `widen-declined:` and `revoked:` are somamcp's own; FastMCP never
-// wrote either.
+// prefix here and they fail. `widen-declined:`, `revoked:` and `refreshed:` are somamcp's own;
+// FastMCP never wrote any of them.
 
 import { Option } from "functype"
 import { z } from "zod"
@@ -18,6 +18,7 @@ const KEY = {
   code: "code:",
   grant: "mapping:",
   pending: "transaction:",
+  refreshed: "refreshed:",
   revoked: "revoked:",
   upstream: "upstream:",
   widenDeclined: "widen-declined:",
@@ -95,6 +96,20 @@ const codeSchema = z.object({
 
 /** The marker under a redeemed code's key, so `redeem` can tell a replay from a typo. */
 const spentSchema = z.object({ expiresAt: date, used: z.literal(true) })
+
+/** What a refresh answered, kept briefly under the refresh token it used up. */
+const refreshedSchema = z.object({
+  clientId: z.string(),
+  response: z.object({
+    access_token: z.string(),
+    expires_in: z.number(),
+    refresh_token: z.string().optional(),
+    scope: z.string(),
+    token_type: z.literal("Bearer"),
+  }),
+})
+
+export type RefreshAnswer = z.infer<typeof refreshedSchema>
 
 /** Ties one of the server's JWTs, by its `jti`, to the upstream tokens it stands for. */
 const grantSchema = z.object({
@@ -198,6 +213,15 @@ export const createRecords = (store: TokenStore) => {
     take: async (jti: string): Promise<Option<TokenGrant>> => decode(grantSchema, await take(`${KEY.grant}${jti}`)),
   }
 
+  /** A refresh's answer, under the `jti` of the refresh token it used up, so a client that missed it can ask again. */
+  const refreshed = {
+    find: async (jti: string): Promise<Option<RefreshAnswer>> =>
+      decode(refreshedSchema, await store.get(`${KEY.refreshed}${jti}`)),
+    // async, so a store that throws instead of rejecting still reaches the caller's catch.
+    save: async (jti: string, answer: RefreshAnswer, ttl: number): Promise<void> =>
+      store.save(`${KEY.refreshed}${jti}`, answer, ttl),
+  }
+
   const upstream = {
     find: async (key: string): Promise<Option<UpstreamTokens>> =>
       decode(upstreamTokensSchema, await store.get(`${KEY.upstream}${key}`)),
@@ -224,5 +248,5 @@ export const createRecords = (store: TokenStore) => {
     save: async (subject: string, at: Date): Promise<void> => store.save(await revokedKey(subject), at.toISOString()),
   }
 
-  return { clients, codes, declinedWidenings, grants, pending, revocations, upstream }
+  return { clients, codes, declinedWidenings, grants, pending, refreshed, revocations, upstream }
 }

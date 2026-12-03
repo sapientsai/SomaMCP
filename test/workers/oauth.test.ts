@@ -114,7 +114,7 @@ describe("somamcp/oauth in workerd (no nodejs_compat)", () => {
     // An MCP call sees the upstream token behind the server's own.
     expect(await whoami(first.access_token)).toBe("upstream: upstream-1")
 
-    // Refresh, once.
+    // Refresh.
     const refreshed = await send(
       "/oauth/token",
       form({ grant_type: "refresh_token", refresh_token: first.refresh_token }, { authorization: basic }),
@@ -123,12 +123,13 @@ describe("somamcp/oauth in workerd (no nodejs_compat)", () => {
     const second = (await refreshed.json()) as { access_token: string }
     expect(await whoami(second.access_token)).toBe("upstream: upstream-2")
 
+    // The used token again, within the minute: the same answer, not a new pair.
     const replayed = await send(
       "/oauth/token",
       form({ grant_type: "refresh_token", refresh_token: first.refresh_token }, { authorization: basic }),
     )
-    expect(replayed.status).toBe(400)
-    expect(await replayed.json()).toMatchObject({ error: "invalid_grant" })
+    expect(replayed.status).toBe(200)
+    expect(await replayed.json()).toEqual(second)
   })
 
   it("builds the Azure provider at module scope, and serves its metadata", async () => {
