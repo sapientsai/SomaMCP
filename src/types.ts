@@ -1,5 +1,5 @@
 import type { DirectLogger } from "functype-log"
-import type { Hono } from "hono"
+import type { ExecutionContext, Hono } from "hono"
 
 import type { ArtifactConfig } from "./artifacts/types.js"
 import type { BackendFactory, BackendSession } from "./backend/adapter.js"
@@ -121,9 +121,11 @@ export type SomaServerInstance<T extends SessionAuth = SessionAuth> = {
   /**
    * Web-standard request handler covering both MCP calls and registered
    * artifacts/routes. This is the entry point on Workers and other fetch runtimes:
-   * `export default { fetch: (req) => server.fetch(req) }`.
+   * `export default { fetch: (req, env, ctx) => server.fetch(req, env, ctx) }`. On Workers, pass
+   * `ctx`: the OAuth token endpoint hands its work to `ctx.waitUntil`, so a client that hangs up
+   * mid-refresh doesn't stop the refresh before its answer is kept.
    */
-  fetch: (request: Request) => Promise<Response>
+  fetch: (request: Request, env?: object, ctx?: ExecutionContext) => Promise<Response>
   getApp: () => Hono
   getCapabilities: () => ServerCapabilities
   getGatewayManager: () => GatewayManagerInstance

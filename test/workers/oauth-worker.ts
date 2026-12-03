@@ -1,6 +1,7 @@
 // A Worker with the OAuth server from somamcp/oauth, for oauth.test.ts. Everything is built at
 // module scope, as a real Worker does, where workerd refuses timers and random values: a
 // provider that touched either would fail to load.
+import type { ExecutionContext } from "hono"
 import { z } from "zod"
 
 import { createServer } from "../../src/index.js"
@@ -65,5 +66,6 @@ server.addTool({
 })
 
 export default {
-  fetch: (request: Request) => (new URL(request.url).host === "azure.test" ? azure : server).fetch(request),
+  fetch: (request: Request, env: object, ctx: ExecutionContext) =>
+    (new URL(request.url).host === "azure.test" ? azure : server).fetch(request, env, ctx),
 }

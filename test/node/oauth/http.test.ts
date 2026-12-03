@@ -299,6 +299,35 @@ describe("refuseRegistration", () => {
   })
 })
 
+describe("a runtime's waitUntil", () => {
+  const runtime = () => {
+    const kept: Array<Promise<unknown>> = []
+    return {
+      ctx: { passThroughOnException: () => {}, props: {}, waitUntil: (p: Promise<unknown>) => kept.push(p) },
+      kept,
+    }
+  }
+
+  it("keeps a token request's work alive, so a client that hangs up doesn't stop it", async () => {
+    const { server } = setup()
+    const { ctx, kept } = runtime()
+    const res = await server.fetch(new Request(`${BASE}/oauth/token`, form({ grant_type: "password" })), {}, ctx)
+    expect(res.status).toBe(400)
+    expect(kept).toHaveLength(1)
+    // The same work the response came from: the unsupported grant, as an Either.
+    expect(((await kept[0]) as { isLeft: () => boolean }).isLeft()).toBe(true)
+  })
+
+  it("is asked by no other endpoint, and is not needed where the runtime has none", async () => {
+    const { request, server } = setup()
+    const { ctx, kept } = runtime()
+    await server.fetch(new Request(`${BASE}/.well-known/oauth-authorization-server`), {}, ctx)
+    await server.fetch(new Request(`${BASE}/oauth/authorize?client_id=x&redirect_uri=y`), {}, ctx)
+    expect(kept).toHaveLength(0)
+    expect((await request("/oauth/token", form({ grant_type: "password" }))).status).toBe(400)
+  })
+})
+
 describe("baseUrl", () => {
   // The routes mount at the root, so a path in the issuer would advertise metadata and endpoints that 404.
   it.each(["http://localhost:3420/todo", "https://mcp.example.com/mcp/", "https://mcp.example.com/?x=1", "not a url"])(

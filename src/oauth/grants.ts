@@ -9,8 +9,9 @@
 // A refresh that succeeds keeps its answer for `refreshRetryWindow` (a minute) under the token it
 // used up. A client whose connection dropped before the answer arrived still holds only that
 // token; sent again within the window, it gets the same answer instead of `invalid_grant` and a lost sign-in.
-// Measured in workerd: the Worker finished the refresh after the client hung up, so keeping
-// the Worker alive would not have helped (#120).
+// Measured in workerd: the Worker finished the refresh after the client hung up, so the answer
+// was what got lost (#120). Cloudflare may cancel the work instead, so `http.ts` also hands the
+// token request to `ctx.waitUntil`, and the refresh finishes to keep its answer.
 //
 // With `widenScopesOnRefresh`, a refresh asks the provider for the server's whole list when the grant
 // lacks some of it, so scopes added to the list reach people already signed in. Only the server

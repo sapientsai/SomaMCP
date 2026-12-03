@@ -1,4 +1,4 @@
-import type { Hono } from "hono"
+import type { ExecutionContext, Hono } from "hono"
 
 import type {
   Prompt,
@@ -41,7 +41,7 @@ export type BackendAdapter<T extends SessionAuth = SessionAuth> = {
    * Handle a web-standard Request. Optional: when absent, callers fall back to
    * `getApp().fetch`. The SDK backend implements it as its primary entry point.
    */
-  fetch?: (request: Request) => Promise<Response>
+  fetch?: (request: Request, env?: object, ctx?: ExecutionContext) => Promise<Response>
 
   getApp: () => Hono
 

@@ -15,7 +15,7 @@ import type { SessionAuth } from "./types/core.js"
  *
  * ```ts
  * const server = createServer({ name: "my-server", version: "1.0.0" })
- * export default { fetch: (req: Request) => server.fetch(req) }
+ * export default { fetch: (req: Request, env: Env, ctx: ExecutionContext) => server.fetch(req, env, ctx) }
  * ```
  *
  * To listen on a port or on stdio, import `createServer` from `somamcp/node` instead.
