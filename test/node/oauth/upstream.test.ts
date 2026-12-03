@@ -213,6 +213,48 @@ describe("calling the provider's token endpoint", () => {
     expect(errors[0]?.[1]).not.toHaveProperty("_tag")
   })
 
+  it.each([
+    [
+      "an object tagged as functype's own HttpStatusError, which must not read as the provider's answer",
+      { _tag: "HttpStatusError", body: '{"error":"invalid_grant"}', status: 400 },
+    ],
+    ["an object tagged as functype's own NetworkError", { _tag: "NetworkError", cause: "inner" }],
+  ])("treats a fetch rejecting with %s as unreachable, and logs the object itself", async (_label, reason) => {
+    const errors: unknown[][] = []
+    const result = await createUpstream(
+      {
+        authorizationEndpoint: "https://login.example/authorize",
+        clientId: "id",
+        clientSecret: "secret",
+        name: "Example",
+        tokenEndpoint: TOKEN,
+      },
+      {
+        defaultAccessTokenLifetime: 3600,
+        fetch: () => Promise.reject(reason),
+        logger: { error: (...a: unknown[]) => void errors.push(a) },
+      },
+    ).exchangeCode({ code: "c", redirectUri: "https://mcp.test/oauth/callback", scope: [], verifier: "v" })
+    expect(
+      result.fold(
+        (e) => e,
+        () => undefined,
+      ),
+    ).toEqual({ _tag: "ProviderUnavailable", reason: "The provider could not be reached." })
+    expect(errors[0]?.[1]).toBe(reason)
+  })
+
+  it("reads a tagged TimeoutError from fetch as a timeout", async () => {
+    const timeout = Object.assign(new DOMException("timed out", "TimeoutError"), { _tag: "Timeout" })
+    const result = await exchange(() => Promise.reject(timeout))
+    expect(
+      result.fold(
+        (e) => e,
+        () => undefined,
+      ),
+    ).toEqual({ _tag: "ProviderUnavailable", reason: "The provider did not answer in time." })
+  })
+
   it("posts the form's fields as they were before the move to Http", async () => {
     const fetch = vi.fn((_url: string, _init: RequestInit) => Promise.resolve(json({ access_token: "a" })))
     await exchange(fetch)
