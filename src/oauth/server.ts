@@ -71,8 +71,8 @@ export type Lifetimes = {
  *   again by the same client (or by a request naming none), gets the same answer instead of
  *   `invalid_grant`. It saves the sign-in of a client whose connection dropped before the answer
  *   arrived, and costs single use for that long: whoever holds the used token gets the live
- *   ones. Defaults to 60; `0` turns it off. Creating the server throws on a negative or
- *   non-finite value.
+ *   ones. Defaults to 60; `0` turns it off. Floored to whole seconds, so a value below 1 also
+ *   turns it off. Creating the server throws on a negative or non-finite value.
  * - `refuseRegistration` — asked before each `/oauth/register`; a `Response` refuses it. See
  *   the field.
  * - `scopes` — the most the server asks the provider for. A client's `scope` narrows the list
