@@ -87,7 +87,7 @@
   "homepage": "https://github.com/sapientsai/SomaMCP#readme",
   "dependencies": {
     "@hono/node-server": "^2.1.11",
-    "@modelcontextprotocol/client": "~2.4.0",
+    "@modelcontextprotocol/client": "~2.5.0",
     "@modelcontextprotocol/server": "~2.4.0",
     "functype": "^2.5.1",
     "functype-log": "^2.5.1",
