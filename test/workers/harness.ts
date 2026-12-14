@@ -2,7 +2,7 @@
 import { fileURLToPath } from "node:url"
 
 import { build } from "esbuild"
-import { Miniflare } from "miniflare"
+import { convertV4MiniflareOptions, Miniflare } from "miniflare"
 
 import type { Fetchable } from "../backend/sdk-clients.js"
 
@@ -29,7 +29,10 @@ export const bundleWorker = async (entry: string): Promise<string> => {
 }
 
 export const startWorkerd = async (script: string): Promise<Miniflare> => {
-  const mf = new Miniflare({ compatibilityDate: "2026-07-01", compatibilityFlags: [], modules: true, script })
+  // Miniflare 5 takes Wrangler-shaped options; the flat ones below go through its own converter.
+  const mf = new Miniflare(
+    convertV4MiniflareOptions({ compatibilityDate: "2026-07-01", compatibilityFlags: [], modules: true, script }),
+  )
   await mf.ready
   return mf
 }

@@ -87,11 +87,11 @@
   "homepage": "https://github.com/sapientsai/SomaMCP#readme",
   "dependencies": {
     "@hono/node-server": "^2.1.11",
-    "@modelcontextprotocol/client": "~2.4.0",
-    "@modelcontextprotocol/server": "~2.4.0",
-    "functype": "^2.5.1",
-    "functype-log": "^2.5.1",
-    "hono": "^4.13.23",
+    "@modelcontextprotocol/client": "~2.5.0",
+    "@modelcontextprotocol/server": "~2.5.0",
+    "functype": "^2.6.0",
+    "functype-log": "^2.6.0",
+    "hono": "^5.0.2",
     "zod": "^4.6.7"
   },
   "prettier": "ts-builds/prettier",
@@ -106,15 +106,15 @@
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/context-async-hooks": "^3.1.1",
-    "@opentelemetry/sdk-trace": "^3.1.1",
-    "@types/node": "^24.19.4",
+    "@opentelemetry/context-async-hooks": "^3.1.2",
+    "@opentelemetry/sdk-trace": "^3.1.2",
+    "@types/node": "^24.19.5",
     "es-module-lexer": "^3.0.5",
     "esbuild": "^0.28.2",
     "get-port-please": "^3.2.0",
-    "miniflare": "^4.20260730.0",
+    "miniflare": "^5.20261208.1",
     "ts-builds": "^5.0.0",
-    "tsdown": "^0.23.7"
+    "tsdown": "^0.23.10"
   },
   "packageManager": "pnpm@12.15.0+sha512.b3951d6d6ff4a9f13dc7cf56cd28d2b8eb37dbcc9c68e52e1e1191873ea9f82a017287ab50baadc5ccc494f036c67c0e47eb13608c2fa36f47711b61ea128e61"
 }
