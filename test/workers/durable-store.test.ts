@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import { request as httpRequest } from "node:http"
 
-import { Miniflare } from "miniflare"
+import { convertV4MiniflareOptions, Miniflare } from "miniflare"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { connectModern, type Fetchable, withHeader } from "../backend/sdk-clients.js"
@@ -25,7 +25,8 @@ beforeAll(async () => {
     name,
     script,
   })
-  mf = new Miniflare({ workers: [worker("a"), worker("b", "a")] })
+  // Miniflare 5 takes Wrangler-shaped options; the flat ones above go through its own converter.
+  mf = new Miniflare(convertV4MiniflareOptions({ workers: [worker("a"), worker("b", "a")] }))
   await mf.ready
 }, 120_000)
 

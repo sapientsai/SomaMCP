@@ -24,9 +24,9 @@ overrides:
 minimumReleaseAgeExclude:
   - ts-builds
   - "*functype*"
-  - "@modelcontextprotocol/client@2.4.0"
-  - "@modelcontextprotocol/core@2.4.0"
-  - "@modelcontextprotocol/server@2.4.0"
+  - "@modelcontextprotocol/client@2.5.0"
+  - "@modelcontextprotocol/core@2.5.0"
+  - "@modelcontextprotocol/server@2.5.0"
   - "@modelcontextprotocol/sdk@1.32.2"
   - rimraf@6.1.4
 
