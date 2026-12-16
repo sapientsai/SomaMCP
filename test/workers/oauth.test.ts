@@ -132,6 +132,64 @@ describe("somamcp/oauth in workerd (no nodejs_compat)", () => {
     expect(await replayed.json()).toEqual(second)
   })
 
+  it("binds a token to the resource it was asked for, and refuses it at another", async () => {
+    const gateway = async (path: string, init: RequestInit = {}): Promise<Response> =>
+      (await mf.dispatchFetch(`https://gateway.test${path}`, {
+        ...init,
+        redirect: "manual",
+      } as never)) as unknown as Response
+    const upstreamAt = async (token: string, resource: string): Promise<unknown> => {
+      const res = await mf.dispatchFetch(`https://check.test/?${new URLSearchParams({ resource, token })}`)
+      return ((await res.json()) as { upstream: unknown }).upstream
+    }
+    const [a, b] = ["https://a.test/mcp", "https://b.test/mcp"]
+
+    const { client_id } = (await (
+      await gateway("/oauth/register", {
+        body: JSON.stringify({ redirect_uris: [CALLBACK] }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      })
+    ).json()) as { client_id: string }
+    const verifier = randomBytes(32).toString("base64url")
+    const provider = locationOf(
+      await gateway(
+        `/oauth/authorize?${new URLSearchParams({
+          client_id,
+          code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+          code_challenge_method: "S256",
+          redirect_uri: CALLBACK,
+          resource: a,
+          response_type: "code",
+        })}`,
+      ),
+    )
+    const back = locationOf(await gateway(`/oauth/callback?code=c&state=${provider.searchParams.get("state") ?? ""}`))
+    const first = (await (
+      await gateway(
+        "/oauth/token",
+        form({
+          client_id,
+          code: back.searchParams.get("code") ?? "",
+          code_verifier: verifier,
+          grant_type: "authorization_code",
+          resource: a,
+        }),
+      )
+    ).json()) as { access_token: string; refresh_token: string }
+    expect(await upstreamAt(first.access_token, a)).toBe("upstream-1")
+    expect(await upstreamAt(first.access_token, b)).toBeNull()
+
+    const second = (await (
+      await gateway(
+        "/oauth/token",
+        form({ client_id, grant_type: "refresh_token", refresh_token: first.refresh_token, resource: a }),
+      )
+    ).json()) as { access_token: string }
+    expect(await upstreamAt(second.access_token, a)).toBe("upstream-2")
+    expect(await upstreamAt(second.access_token, b)).toBeNull()
+  })
+
   it("builds the Azure provider at module scope, and serves its metadata", async () => {
     const res = (await mf.dispatchFetch(
       "https://azure.test/.well-known/oauth-authorization-server",

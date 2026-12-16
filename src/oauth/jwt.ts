@@ -27,6 +27,8 @@ export type TokenClaims = {
 }
 
 export type TokenToIssue = {
+  /** Who the token is for: the issuer, or the resource it was asked for (resources.ts). */
+  audience: string
   clientId: string
   /** Claims copied from the upstream tokens. They never replace the claims above. */
   extraClaims?: Record<string, unknown>
@@ -37,7 +39,10 @@ export type TokenToIssue = {
 
 export type JwtSigner = {
   issue: (token: TokenToIssue) => Promise<{ jti: string; token: string }>
-  /** The claims of a token this server issued and that has not expired, or why not. */
+  /**
+   * The claims of a token this server issued and that has not expired, or why not. Its `aud` is one
+   * the server issues, which may be another MCP server's: the caller checks it is the one it expects.
+   */
   verify: (token: string) => Promise<Either<string, TokenClaims>>
 }
 
@@ -59,11 +64,11 @@ export const readClaims = (token: string): Option<Record<string, unknown>> => {
 const nowSeconds = (): number => Math.floor(Date.now() / 1000)
 
 const checkClaims =
-  (issuer: string) =>
+  (issuer: string, issuesFor: (audience: string) => boolean) =>
   (claims: Record<string, unknown>): Either<string, TokenClaims> => {
     if (typeof claims.exp !== "number" || claims.exp <= nowSeconds()) return Left("expired")
     if (claims.iss !== issuer) return Left("wrong issuer")
-    if (claims.aud !== issuer) return Left("wrong audience")
+    if (typeof claims.aud !== "string" || !issuesFor(claims.aud)) return Left("wrong audience")
     if (typeof claims.jti !== "string" || claims.jti === "") return Left("no token id")
     return Right(claims as TokenClaims)
   }
@@ -74,8 +79,15 @@ export const usableAs =
   (claims: TokenClaims): boolean =>
     claims.token_use === undefined || claims.token_use === use
 
-/** Signs and verifies tokens whose issuer and audience are both `issuer`, the server's base URL. */
-export const createJwtSigner = (issuer: string, secret: string): JwtSigner => {
+/**
+ * Signs and verifies tokens issued by `issuer`, the server's base URL. `issuesFor` says which
+ * audiences are the server's to issue: itself only, unless it has `resources`.
+ */
+export const createJwtSigner = (
+  issuer: string,
+  secret: string,
+  issuesFor: (audience: string) => boolean = (audience) => audience === issuer,
+): JwtSigner => {
   // Imported on first use, not here: workerd refuses crypto work outside a request, and a
   // Worker builds its server at module scope.
   const imported = Ref(Option.none<Promise<CryptoKey>>())
@@ -88,11 +100,11 @@ export const createJwtSigner = (issuer: string, secret: string): JwtSigner => {
   const signature = async (input: string): Promise<string> =>
     toBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", await key(), utf8(input))))
 
-  const issue = async ({ clientId, extraClaims, lifetime, scope, use }: TokenToIssue) => {
+  const issue = async ({ audience, clientId, extraClaims, lifetime, scope, use }: TokenToIssue) => {
     const iat = nowSeconds()
     const jti = toBase64Url(randomBytes(16))
     const claims = {
-      aud: issuer,
+      aud: audience,
       client_id: clientId,
       exp: iat + lifetime,
       iat,
@@ -113,7 +125,10 @@ export const createJwtSigner = (issuer: string, secret: string): JwtSigner => {
     if (!sameSecret(sig, await signature(`${header}.${payload}`))) return Left("bad signature")
     const algorithm = decodeSegment(header).map((h) => h.alg)
     if (!algorithm.exists((alg) => alg === HEADER.alg)) return Left("unsupported algorithm")
-    return decodeSegment(payload).fold(() => Left<string, TokenClaims>("unreadable claims"), checkClaims(issuer))
+    return decodeSegment(payload).fold(
+      () => Left<string, TokenClaims>("unreadable claims"),
+      checkClaims(issuer, issuesFor),
+    )
   }
 
   return { issue, verify }

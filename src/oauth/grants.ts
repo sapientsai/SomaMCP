@@ -29,6 +29,7 @@ import { OAuthError as Errors, type OAuthError } from "./errors.js"
 import { type JwtSigner, type TokenUse, usableAs } from "./jwt.js"
 import { verifiesChallenge } from "./pkce.js"
 import { type AuthorizationCode, type Records, secondsUntil, type TokenGrant, type UpstreamTokens } from "./records.js"
+import type { Resources } from "./resources.js"
 import { holdsScope, isAlwaysKept, narrowScope, type ScopeKey, splitScope } from "./scopes.js"
 import { randomToken } from "./secrets.js"
 import type { Upstream } from "./upstream.js"
@@ -39,6 +40,8 @@ export type TokenRequest = {
   codeVerifier?: string
   grantType: string
   refreshToken?: string
+  /** Every `resource` (RFC 8707) the request named. */
+  resource?: ReadonlyArray<string>
   scope?: string
 }
 
@@ -50,12 +53,17 @@ export type TokenResponse = {
   token_type: "Bearer"
 }
 
+/** A signed-in client and the one server its tokens are for. */
+type Holder = { readonly audience: string; readonly clientId: string }
+
 export type GrantSettings = {
   /** The reason to refuse a sign-in, given its id token's claims. Checked again on every refresh. */
   acceptSignIn: Option<(claims: Readonly<Record<string, unknown>>) => Option<string>>
   allowPlainPkce: boolean
   /** For upstream tokens that came without an `expires_in`. */
   defaultAccessTokenLifetime: number
+  /** The `aud` of a sign-in that named no resource. */
+  issuer: string
   /** Seconds a used refresh token still gets its refresh's answer; 0 keeps none. */
   refreshRetryWindow: number
   /** For upstream refresh tokens that came without a `refresh_expires_in`. */
@@ -86,6 +94,7 @@ export const createGrants = (
   clients: ClientRegistry,
   upstream: Upstream,
   signer: JwtSigner,
+  resources: Resources,
   copyClaims: ClaimsCopier,
   logger: { error: (...args: unknown[]) => void; warn: (...args: unknown[]) => void },
 ) => {
@@ -108,7 +117,7 @@ export const createGrants = (
     )
 
   const grantFor = async (
-    clientId: string,
+    { audience, clientId }: Holder,
     tokens: UpstreamTokens,
     key: string,
     lifetime: number,
@@ -116,6 +125,7 @@ export const createGrants = (
     use: TokenUse,
   ) => {
     const issued = await signer.issue({
+      audience,
       clientId,
       extraClaims: extra.orUndefined(),
       lifetime,
@@ -134,14 +144,14 @@ export const createGrants = (
     return issued.token
   }
 
-  /** An access token, and a refresh token when the provider gave one, both standing for `key`. */
-  const issuePair = async (clientId: string, tokens: UpstreamTokens, key: string): Promise<TokenResponse> => {
+  /** An access token, and a refresh token when the provider gave one, both standing for `key` and for one server. */
+  const issuePair = async (holder: Holder, tokens: UpstreamTokens, key: string): Promise<TokenResponse> => {
     const extra = copyClaims({ accessToken: tokens.accessToken, idToken: tokens.idToken })
     const lifetime = accessLifetime(tokens)
-    const accessToken = await grantFor(clientId, tokens, key, lifetime, extra, "access")
+    const accessToken = await grantFor(holder, tokens, key, lifetime, extra, "access")
     const refresh = await refreshLifetime(tokens).fold(
       () => Promise.resolve(Option.none<string>()),
-      async (seconds) => Option(await grantFor(clientId, tokens, key, seconds, extra, "refresh")),
+      async (seconds) => Option(await grantFor(holder, tokens, key, seconds, extra, "refresh")),
     )
     return {
       access_token: accessToken,
@@ -166,6 +176,14 @@ export const createGrants = (
         ),
     )
 
+  /** Who the tokens for a code are for. A code for a resource since taken off the list issues none. */
+  const audienceOf = (issued: AuthorizationCode, request: TokenRequest): Either<OAuthError, string> => {
+    const granted = issued.resource ?? settings.issuer
+    return resources.known(granted)
+      ? resources.forGrant(granted, request.resource ?? [])
+      : Left(Errors.invalidGrant("This server no longer issues tokens for that resource."))
+  }
+
   /** Why `request` may not redeem `issued`, checked before the code is spent. */
   const redeemProblem = async (issued: AuthorizationCode, request: TokenRequest): Promise<Option<OAuthError>> => {
     if (issued.clientId !== request.clientId)
@@ -178,7 +196,10 @@ export const createGrants = (
       return Option(Errors.invalidGrant('The code was issued for PKCE "plain", which is no longer allowed.'))
     if (!(await verifiesChallenge(verifier, issued.codeChallenge, issued.codeChallengeMethod)))
       return Option(Errors.invalidGrant("The code_verifier does not match the code_challenge."))
-    return Option.none()
+    return audienceOf(issued, request).fold(
+      (problem) => Option(problem),
+      () => Option.none<OAuthError>(),
+    )
   }
 
   const invalidCode = (): OAuthError => Errors.invalidGrant("The authorization code is invalid or has expired.")
@@ -200,27 +221,31 @@ export const createGrants = (
         seen._tag === "Spent"
           ? Left(usedCode())
           : (await redeemProblem(seen.code, request)).foldAsync<Either<OAuthError, TokenResponse>>(
-              () => claimCode(code),
+              () => claimCode(code, request),
               (problem) => Left(problem),
             ),
     )
   }
 
   /** Takes a code that passed its checks, and issues tokens for it if this caller won it. */
-  const claimCode = async (code: string): Promise<Either<OAuthError, TokenResponse>> =>
+  const claimCode = async (code: string, request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> =>
     (await records.codes.redeem(code)).foldAsync<Either<OAuthError, TokenResponse>>(
       () => Left(invalidCode()),
       async (claimed) => {
         // Written back whatever happens next, so a second attempt is told the code was used.
         await records.codes.spend(code, claimed._tag === "Active" ? claimed.code.expiresAt : claimed.expiresAt)
-        return claimed._tag === "Spent" ? Left(usedCode()) : Right(await issueFor(claimed.code))
+        if (claimed._tag === "Spent") return Left(usedCode())
+        return audienceOf(claimed.code, request).foldAsync<Either<OAuthError, TokenResponse>>(
+          (problem) => Left(problem),
+          async (audience) => Right(await issueFor(claimed.code, audience)),
+        )
       },
     )
 
-  const issueFor = async (issued: AuthorizationCode): Promise<TokenResponse> => {
+  const issueFor = async (issued: AuthorizationCode, audience: string): Promise<TokenResponse> => {
     const key = randomToken()
     await keepUpstream(key, issued.upstreamTokens)
-    const pair = await issuePair(issued.clientId, issued.upstreamTokens, key)
+    const pair = await issuePair({ audience, clientId: issued.clientId }, issued.upstreamTokens, key)
     await keepClient(issued.clientId)
     return pair
   }
@@ -326,17 +351,19 @@ export const createGrants = (
 
   const rotate = async (
     grant: TokenGrant,
+    audience: string,
     scope: Option<string>,
     widened: Option<string>,
   ): Promise<Either<OAuthError, TokenResponse>> => {
     return (await records.upstream.find(grant.upstreamTokenKey)).foldAsync<Either<OAuthError, TokenResponse>>(
       () => Left(Errors.invalidGrant("The sign-in behind this refresh token has expired.")),
-      (current) => rotateFrom(grant, current, scope, widened),
+      (current) => rotateFrom(grant, audience, current, scope, widened),
     )
   }
 
   const rotateFrom = async (
     grant: TokenGrant,
+    audience: string,
     current: UpstreamTokens,
     scope: Option<string>,
     widened: Option<string>,
@@ -370,7 +397,9 @@ export const createGrants = (
         await keepUpstream(grant.upstreamTokenKey, tokens)
         // Only once the widened tokens are kept: a refresh refused or failed above widened nothing.
         if (wide) logWidened(grant.scope, tokens.scope)
-        return Right<OAuthError, TokenResponse>(await issuePair(grant.clientId, tokens, grant.upstreamTokenKey))
+        return Right<OAuthError, TokenResponse>(
+          await issuePair({ audience, clientId: grant.clientId }, tokens, grant.upstreamTokenKey),
+        )
       },
     )
   }
@@ -410,36 +439,54 @@ export const createGrants = (
   const retryable = (error: OAuthError): boolean => error._tag !== "SignInRefused"
 
   const refresh = async (request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
-    const claims = (await signer.verify(request.refreshToken ?? "")).filterOrElse(
-      usableAs("refresh"),
-      () => "an access token",
-    )
-    if (claims.isLeft()) return Left(Errors.invalidGrant("The refresh token is invalid or has expired."))
-    const jti = claims.fold(
-      () => "",
-      (c) => c.jti,
-    )
-    return (await records.grants.take(jti)).foldAsync<Either<OAuthError, TokenResponse>>(
-      () => answerAgain(jti, request),
-      (grant) => refreshGrant(grant, request),
-    )
+    return (await signer.verify(request.refreshToken ?? ""))
+      .filterOrElse(usableAs("refresh"), () => "an access token")
+      .foldAsync<Either<OAuthError, TokenResponse>>(
+        () => Left(Errors.invalidGrant("The refresh token is invalid or has expired.")),
+        // The token is signed, so its `aud` says which server the sign-in is for. Checked before
+        // the token is taken, so a request that names another server spends nothing.
+        ({ aud, jti }) =>
+          resources.forGrant(aud, request.resource ?? []).foldAsync<Either<OAuthError, TokenResponse>>(
+            (problem) => refuseTarget(jti, problem),
+            (audience) => claimRefresh(jti, audience, request),
+          ),
+      )
   }
+
+  const usedRefresh = (): OAuthError => Errors.invalidGrant("The refresh token was already used or has expired.")
+
+  /** A live refresh token is told its resource is wrong; a used one, that it was used, whatever it names. */
+  const refuseTarget = async (jti: string, problem: OAuthError): Promise<Either<OAuthError, TokenResponse>> =>
+    (await records.grants.find(jti)).fold(
+      () => Left(usedRefresh()),
+      () => Left(problem),
+    )
+
+  const claimRefresh = async (
+    jti: string,
+    audience: string,
+    request: TokenRequest,
+  ): Promise<Either<OAuthError, TokenResponse>> =>
+    (await records.grants.take(jti)).foldAsync<Either<OAuthError, TokenResponse>>(
+      () => answerAgain(jti, request),
+      (grant) => refreshGrant(grant, audience, request),
+    )
 
   /**
    * A used refresh token sent again within the window: the same answer, to the same client, while
    * its access token still resolves, so a revocation since then is not undone. A refresh still in
    * flight has no answer yet, so a repeat during it is refused and the provider is asked once.
+   * `refresh` has checked the `resource` by now, against the used token's own `aud`.
    */
   const answerAgain = async (jti: string, request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
-    const used = (): Either<OAuthError, TokenResponse> =>
-      Left(Errors.invalidGrant("The refresh token was already used or has expired."))
+    const used = (): Either<OAuthError, TokenResponse> => Left(usedRefresh())
     const answer = (await records.refreshed.find(jti)).filter(
       (a) => request.clientId === "" || request.clientId === a.clientId,
     )
     return answer.foldAsync(
       () => used(),
       async (a) =>
-        (await resolve(a.response.access_token)).fold(
+        (await tokensBehind(a.response.access_token, resources.known)).fold(
           () => used(),
           () => Right<OAuthError, TokenResponse>(a.response),
         ),
@@ -455,7 +502,11 @@ export const createGrants = (
         })
 
   /** Refreshes a grant this caller took, putting it back when the refresh fails in a way that may be retried. */
-  const refreshGrant = async (grant: TokenGrant, request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
+  const refreshGrant = async (
+    grant: TokenGrant,
+    audience: string,
+    request: TokenRequest,
+  ): Promise<Either<OAuthError, TokenResponse>> => {
     const putBack = (): Promise<void> =>
       restore(grant).catch((error: unknown) => {
         logger.error("[somamcp/oauth] could not put back a refresh token after a failed refresh:", error)
@@ -470,6 +521,7 @@ export const createGrants = (
     const outcome = await Try.fromPromise(
       rotate(
         grant,
+        audience,
         // RFC 6749 §6: never more than was granted. openid and offline_access may be asked again.
         // Compared by the provider's scopeKey, but what goes upstream is always the grant's own spelling.
         requested
@@ -502,11 +554,12 @@ export const createGrants = (
     return Promise.resolve(Left(Errors.unsupportedGrantType(request.grantType)))
   }
 
-  /** The upstream tokens behind one of the server's access tokens, if it is valid and current. */
-  const resolve = async (bearer: string): Promise<Option<UpstreamTokens>> => {
+  /** The upstream tokens behind one of the server's access tokens, if it is valid, current, and for an `aud` `accepts`. */
+  const tokensBehind = async (bearer: string, accepts: (aud: string) => boolean): Promise<Option<UpstreamTokens>> => {
     const jti = (await signer.verify(bearer))
       .toOption()
       .filter(usableAs("access"))
+      .filter((claims) => accepts(claims.aud))
       .map((claims) => claims.jti)
     if (jti.isNone()) return Option.none()
     const grant = await records.grants.find(jti.getOrElse(() => ""))
@@ -516,6 +569,10 @@ export const createGrants = (
     )
     return tokens.flatMapAsync(async (current) => ((await isRevoked(current)) ? Option.none() : Option(current)))
   }
+
+  /** The same, for a token that opens the MCP server at `at`, or this server when `at` is none. */
+  const resolve = (bearer: string, at: Option<string> = Option.none()): Promise<Option<UpstreamTokens>> =>
+    tokensBehind(bearer, (aud) => resources.opens(aud, at))
 
   return { resolve, revokeUser, token }
 }

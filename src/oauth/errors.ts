@@ -12,6 +12,8 @@ export type OAuthError =
   | { readonly _tag: "UnknownClient"; readonly clientId: string }
   /** A code, refresh token or PKCE verifier that is invalid, expired, spent, or someone else's. */
   | { readonly _tag: "InvalidGrant"; readonly reason: string }
+  /** The `resource` (RFC 8707) is missing, repeated, not on the server's list, or not what the sign-in is for. */
+  | { readonly _tag: "InvalidTarget"; readonly reason: string }
   | { readonly _tag: "UnsupportedGrantType"; readonly grantType: string }
   | { readonly _tag: "UnsupportedResponseType"; readonly responseType: string }
   /** Dynamic client registration: a redirect URI the allow-list refuses. */
@@ -29,6 +31,7 @@ export const OAuthError = {
   invalidGrant: (reason: string): OAuthError => ({ _tag: "InvalidGrant", reason }),
   invalidMetadata: (reason: string): OAuthError => ({ _tag: "InvalidClientMetadata", reason }),
   invalidRequest: (reason: string): OAuthError => ({ _tag: "InvalidRequest", reason }),
+  invalidTarget: (reason: string): OAuthError => ({ _tag: "InvalidTarget", reason }),
   providerRejected: (code: string, description: Option<string>): OAuthError => ({
     _tag: "ProviderRejected",
     code,
@@ -65,6 +68,8 @@ export const toWireError = (error: OAuthError): WireError => {
       )
     case "InvalidGrant":
       return wire("invalid_grant", error.reason)
+    case "InvalidTarget":
+      return wire("invalid_target", error.reason)
     case "UnsupportedGrantType":
       return wire("unsupported_grant_type", `The grant type "${error.grantType}" is not supported.`)
     case "UnsupportedResponseType":

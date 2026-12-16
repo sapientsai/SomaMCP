@@ -38,6 +38,35 @@ const auth = createOAuthProxyProvider({
   },
 })
 
+/** A sign-in server for two MCP servers; gateway.test serves it, and check.test asks it about tokens. */
+const gatewayAuth = createOAuthProxyProvider({
+  allowedRedirectUriPatterns: ["https://claude.ai/*"],
+  baseUrl: "https://gateway.test",
+  consentRequired: false,
+  encryptionKey: "an-encryption-key-of-32-characters!",
+  fetch: upstream,
+  jwtSigningKey: "a-signing-key-of-at-least-32-characters",
+  logger: { error: () => {}, warn: () => {} },
+  resources: ["https://a.test/mcp", "https://b.test/mcp"],
+  scopes: ["offline_access", "User.Read"],
+  store: createMemoryStore(),
+  upstream: {
+    authorizationEndpoint: "https://login.example/authorize",
+    clientId: "upstream-client",
+    clientSecret: "upstream-secret",
+    name: "Example",
+    tokenEndpoint: "https://login.example/token",
+  },
+})
+const gateway = createServer({ auth: gatewayAuth, enableDashboard: false, name: "gateway-worker", version: "1.0.0" })
+
+/** What an MCP server would ask the sign-in server: whose token is this, for `resource`? */
+const check = async (request: Request): Promise<Response> => {
+  const params = new URL(request.url).searchParams
+  const tokens = await gatewayAuth.upstreamTokens(params.get("token") ?? "", params.get("resource") ?? undefined)
+  return Response.json({ upstream: tokens?.accessToken ?? null })
+}
+
 // Built here too, so its construction meets the same module-scope rules; host azure.test serves it.
 const azure = createServer({
   auth: createAzureProvider({
@@ -66,6 +95,10 @@ server.addTool({
 })
 
 export default {
-  fetch: (request: Request, env: object, ctx: ExecutionContext) =>
-    (new URL(request.url).host === "azure.test" ? azure : server).fetch(request, env, ctx),
+  fetch: (request: Request, env: object, ctx: ExecutionContext) => {
+    const { host } = new URL(request.url)
+    if (host === "check.test") return check(request)
+    if (host === "gateway.test") return gateway.fetch(request, env, ctx)
+    return (host === "azure.test" ? azure : server).fetch(request, env, ctx)
+  },
 }

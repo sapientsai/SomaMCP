@@ -1,6 +1,6 @@
 // Auth providers for createServer({ auth }): the server becomes its own OAuth authorization
 // server in front of an upstream provider, and tools see the upstream provider's tokens.
-import { Option } from "functype"
+import { Option, Ref } from "functype"
 
 import { getRequestHeader } from "../auth/request.js"
 import type { AuthProvider } from "../types/auth.js"
@@ -43,9 +43,13 @@ export type OAuthAuthProvider<S extends OAuthSession = OAuthSession> = AuthProvi
   /**
    * The upstream tokens behind a bearer token this server issued, or `undefined` when it is
    * not valid. For routes that check tokens themselves.
+   *
+   * `resource` is the URL of the MCP server being called, one of the config's `resources`: a token
+   * for any other is `undefined`. Pass it when asking on another server's behalf. Without it, only
+   * a token for this server passes.
    */
   // eslint-disable-next-line functype/prefer-option -- consumer-facing method; see the note in types/core.ts on why public types stay plain
-  upstreamTokens: (bearer: string) => Promise<UpstreamTokens | undefined>
+  upstreamTokens: (bearer: string, resource?: string) => Promise<UpstreamTokens | undefined>
 }
 
 const toSession = (tokens: UpstreamTokens): OAuthSession => ({
@@ -74,20 +78,25 @@ const buildProvider = <S extends OAuthSession>(
   platform: Platform,
   sessionOf: (tokens: UpstreamTokens) => S,
 ): OAuthAuthProvider<S> => {
-  const server = createAuthorizationServer(config, platform)
-  const resolve = async (bearer: string): Promise<Option<UpstreamTokens>> => server.resolve(bearer)
+  // Known once createServer mounts the routes, and read on each use: `start()` can move the endpoint.
+  const mounted = Ref(Option.none<() => string>())
+  const server = createAuthorizationServer(config, platform, () => mounted.get().map((endpoint) => endpoint()))
+  const routes = createOAuthRoutes(server, config.logger ?? console)
   return {
     authenticate: async (request) =>
       bearerOf(Option(request)).fold(
         () => Promise.resolve(undefined),
-        async (bearer) => (await resolve(bearer)).map(sessionOf).orUndefined(),
+        async (bearer) => (await server.resolve(bearer)).map(sessionOf).orUndefined(),
       ),
     challenge: mcpChallenge(server.issuer, config.logger ?? console),
     close: server.close,
     revokeUser: server.revokeUser,
-    routes: createOAuthRoutes(server, config.logger ?? console),
+    routes: (endpoint) => {
+      mounted.set(Option(endpoint))
+      return routes(endpoint)
+    },
     scopeChallenge: mcpScopeChallenge(server.issuer, server.scopes, config.logger ?? console),
-    upstreamTokens: async (bearer) => (await resolve(bearer)).orUndefined(),
+    upstreamTokens: async (bearer, resource) => (await server.resolve(bearer, Option(resource))).orUndefined(),
   }
 }
 

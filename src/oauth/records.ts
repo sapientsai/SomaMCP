@@ -78,6 +78,8 @@ const pendingSchema = z.object({
   /** The PKCE pair the server itself uses with the upstream provider. */
   proxyCodeChallenge: z.string(),
   proxyCodeVerifier: z.string(),
+  /** The `aud` the sign-in is for, when the server has `resources`. FastMCP never wrote one. */
+  resource: z.string().optional(),
   scope: z.array(z.string()),
   state: z.string(),
 })
@@ -89,6 +91,8 @@ const codeSchema = z.object({
   codeChallengeMethod: z.string(),
   createdAt: date,
   expiresAt: date,
+  /** Copied from the pending authorization. */
+  resource: z.string().optional(),
   transactionId: z.string(),
   upstreamTokens: upstreamTokensSchema,
   used: z.boolean().optional(),
