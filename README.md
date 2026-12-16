@@ -333,7 +333,7 @@ const tokens = await auth.upstreamTokens(bearer, "https://notes.example.com/mcp"
 - **After that it can't change.** A code or refresh token that comes back with another `resource` is refused with `invalid_target` and not spent. One that names none keeps its own. A used refresh token sent again within `refreshRetryWindow` gets its answer only for its own resource, and `invalid_grant` for another.
 - **This server's own endpoint** accepts only tokens for itself. Put its URL on the list too if it serves tools.
 - **Spelling:** URLs match whatever the case of the scheme and host, with or without one trailing slash. The token carries the list's spelling.
-- **Changing the list:** people signed in before you set it stay signed in, to this server alone. Taking an entry off ends its sign-ins, and unsetting the list ends every sign-in made for a resource.
+- **Changing the list:** people signed in before you set it stay signed in, to this server alone. When this server's own endpoint is on the list, their next refresh that names it (Claude names it on every one) ties the sign-in to that URL, as if they had signed in for it. Taking an entry off ends its sign-ins, and unsetting the list ends every sign-in tied to a resource, theirs included.
 
 Without `resources`, `resource` is ignored and every token is for this server.
 

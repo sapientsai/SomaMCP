@@ -82,7 +82,7 @@ export type Lifetimes = {
  *   several, or one off the list is refused with `invalid_target`. URLs match whatever the case of
  *   the host, with or without one trailing slash. List this server's own MCP endpoint too if it
  *   serves tools. People signed in before the list was set stay signed in, to this server alone;
- *   taking an entry off ends its sign-ins. Creating the server throws on an empty list, or an entry
+ *   taking an entry off, or unsetting the list, ends the sign-ins tied to it. Creating the server throws on an empty list, or an entry
  *   that isn't an absolute http(s) URL without a fragment. Unset, `resource` is ignored and every
  *   token is for this server.
  * - `scopes` — the most the server asks the provider for. A client's `scope` narrows the list

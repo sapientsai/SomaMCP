@@ -1,13 +1,12 @@
 // Tokens bound to the MCP server they were asked for (RFC 8707), over HTTP as a client sees it.
-import { Option } from "functype"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { createMemoryStore, createOAuthProxyProvider, createServer } from "../../../src/node/index.js"
 import { readClaims } from "../../../src/oauth/jwt.js"
 import type { OAuthAuthProvider } from "../../../src/oauth/provider.js"
-import { canonicalResource, createResources } from "../../../src/oauth/resources.js"
+import { canonicalResource } from "../../../src/oauth/resources.js"
 import type { TokenStore } from "../../../src/oauth/stores/types.js"
-import { AUTHORIZE, BASE, CALLBACK, createFakeProvider, pkcePair, quiet, TOKEN } from "./harness.js"
+import { AUTHORIZE, BASE, CALLBACK, createFakeProvider, pkcePair, quiet, spyStore, TOKEN } from "./harness.js"
 
 const OWN = `${BASE}/mcp`
 const OURA = "https://oura.test/mcp"
@@ -23,14 +22,18 @@ type Config = Parameters<typeof createOAuthProxyProvider>[0]
 
 const gateway = (
   resources: Config["resources"],
-  { endpoint, store = createMemoryStore() }: { endpoint?: string; store?: TokenStore } = {},
+  {
+    encryptionKey = "k",
+    endpoint,
+    store = createMemoryStore(),
+  }: { encryptionKey?: false | string; endpoint?: string; store?: TokenStore } = {},
 ) => {
   const upstream = createFakeProvider()
   const auth = createOAuthProxyProvider({
     allowedRedirectUriPatterns: ["https://claude.ai/*"],
     baseUrl: BASE,
     consentRequired: false,
-    encryptionKey: "k",
+    encryptionKey,
     fetch: upstream.fetch,
     jwtSigningKey: "j",
     logger: quiet,
@@ -262,20 +265,15 @@ describe("a server with no resources", () => {
     }
   })
 
-  it("stores no resource with a sign-in", async () => {
-    const store = createMemoryStore()
-    const saved: unknown[] = []
-    const spied: TokenStore = {
-      ...store,
-      save: (key, value, ttl) => {
-        saved.push(value)
-        return store.save(key, value, ttl)
-      },
+  it("stores no resource with a sign-in, as a server with a list does", async () => {
+    /** Every record a sign-in for `resource` saves, unencrypted, as JSON. */
+    const savedBy = async (resources: Config["resources"]): Promise<string> => {
+      const { saves, store } = spyStore()
+      await signIn(gateway(resources, { encryptionKey: false, store }), [OURA])
+      return JSON.stringify(saves)
     }
-    const open = createResources(BASE, Option.none(), () => Option.none())
-    expect(open.forSignIn([OURA]).orThrow()).toBe(BASE)
-    await signIn(gateway(undefined, { store: spied }), [OURA])
-    expect(JSON.stringify(saved)).not.toContain("oura")
+    expect(await savedBy([OURA])).toContain(`"resource":"${OURA}"`)
+    expect(await savedBy(undefined)).not.toContain('"resource"')
   })
 })
 
@@ -284,7 +282,6 @@ describe("setting the list on a server people are signed in to", () => {
     const before = gateway(undefined)
     const { clientId, tokens } = await signIn(before, [OWN])
     const after = gateway([OWN, OURA], { store: before.store })
-    await after.fetch(new Request(BASE))
     expect(await opensOwn(after, tokens.access_token)).toBe(true)
     expect(await opensAt(after, tokens.access_token, OWN)).toBe(true)
     expect(await opensAt(after, tokens.access_token, OURA)).toBe(false)
@@ -296,6 +293,21 @@ describe("setting the list on a server people are signed in to", () => {
     const named = await refresh(after, clientId, unnamed.body.refresh_token, [OWN])
     expect(audOf(named.body.access_token)).toBe(OWN)
     expect(await opensOwn(after, named.body.access_token)).toBe(true)
+  })
+
+  it("keeps them signed in when its own endpoint is off the list, though no one new can sign in for it", async () => {
+    const before = gateway(undefined)
+    const { clientId, tokens } = await signIn(before, [OWN])
+    const after = gateway([OURA], { store: before.store })
+    expect(await opensOwn(after, tokens.access_token)).toBe(true)
+    const named = await refresh(after, clientId, tokens.refresh_token, [OWN])
+    expect(named.status).toBe(200)
+    expect(audOf(named.body.access_token)).toBe(BASE)
+    expect(await opensOwn(after, named.body.access_token)).toBe(true)
+    expect(await opensAt(after, named.body.access_token, OURA)).toBe(false)
+    expect((await refresh(after, clientId, named.body.refresh_token, [OURA])).body.error).toBe("invalid_target")
+    const fresh = await authorize(after, clientId, pkcePair().challenge, [OWN])
+    expect(fresh.searchParams.get("error")).toBe("invalid_target")
   })
 
   it("ends a resource's sign-ins when it comes off the list, or the list goes", async () => {

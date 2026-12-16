@@ -6,8 +6,8 @@
 // clients send `resource` whether or not a server reads it.
 //
 // A token whose `aud` is the issuer (FastMCP's, and every one issued before the list was set) opens
-// this server alone, as it did before. A refresh may tie it to this server's own endpoint, when that
-// is on the list, and to nothing else.
+// this server alone, as it did before. A refresh may name this server's own endpoint and nothing
+// else: that ties the sign-in to the endpoint when it is on the list, and keeps the issuer when not.
 import type { Either } from "functype"
 import { Left, List, Option, Right, Try } from "functype"
 
@@ -70,8 +70,6 @@ export const createResources = (
       ? Left(Errors.invalidTarget("Send one resource: a token is for a single server."))
       : Right(Option(asked[0]))
 
-  const unknown = (): OAuthError => Errors.invalidTarget("This server does not issue tokens for that resource.")
-
   /** The `aud` for a sign-in that asked for `asked`. */
   const forSignIn = (asked: ReadonlyArray<string>): Either<OAuthError, string> =>
     configured.fold(
@@ -80,7 +78,7 @@ export const createResources = (
         single(asked).flatMap((resource) =>
           resource.fold(
             () => Left<OAuthError, string>(Errors.invalidTarget("The request needs a resource: the MCP server's URL.")),
-            (uri) => listed(uri).toEither(unknown()),
+            (uri) => listed(uri).toEither(Errors.invalidTarget("This server does not issue tokens for that resource.")),
           ),
         ),
     )
@@ -97,12 +95,9 @@ export const createResources = (
           resource.fold(
             () => Right<OAuthError, string>(granted),
             (uri) =>
-              listed(uri)
-                .toEither(unknown())
-                .filterOrElse(
-                  () => opens(granted, Option(uri)),
-                  () => Errors.invalidTarget("That resource is not the one this sign-in is for."),
-                ),
+              opens(granted, Option(uri))
+                ? Right<OAuthError, string>(listed(uri).getOrElse(() => granted))
+                : Left<OAuthError, string>(Errors.invalidTarget("That resource is not the one this sign-in is for.")),
           ),
         ),
     )
