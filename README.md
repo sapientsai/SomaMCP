@@ -316,6 +316,27 @@ An unauthenticated MCP request gets a 401 carrying `WWW-Authenticate: Bearer res
 
 **`baseUrl`** is the server's public origin, such as `https://mcp.example.com`. The OAuth routes mount at the root, so a `baseUrl` with a path, query or fragment throws when the provider is created. Serve the server at the root of its own host.
 
+**One sign-in server for several MCP servers.** Set `resources` to the URLs of the MCP servers this one signs people in for, and each token works at one of them only (RFC 8707):
+
+```typescript
+const auth = createOAuthProxyProvider({
+  baseUrl: "https://auth.example.com",
+  resources: ["https://notes.example.com/mcp", "https://calendar.example.com/mcp"],
+  // ...
+})
+
+// On behalf of the notes server: undefined for a token issued for the calendar.
+const tokens = await auth.upstreamTokens(bearer, "https://notes.example.com/mcp")
+```
+
+- **At sign-in,** the client names the server in `resource`, as the MCP spec requires, and the token's `aud` becomes that URL. A request that names none, more than one, or one off the list gets `invalid_target`.
+- **After that it can't change.** A code or refresh token that comes back with another `resource` is refused with `invalid_target` and not spent. One that names none keeps its own. A used refresh token sent again within `refreshRetryWindow` gets its answer only for its own resource, and `invalid_grant` for another.
+- **This server's own endpoint** accepts only tokens for itself. Put its URL on the list too if it serves tools.
+- **Spelling:** URLs match whatever the case of the scheme and host, with or without one trailing slash. The token carries the list's spelling.
+- **Changing the list:** people signed in before you set it stay signed in, to this server alone. Taking an entry off ends its sign-ins, and unsetting the list ends every sign-in made for a resource.
+
+Without `resources`, `resource` is ignored and every token is for this server.
+
 **The consent page** shows the app's registered name, the host the user returns to, the provider and the requested scopes. Anyone can register any name, so the page asks the user to approve only if they started from the return host, which is the verified part.
 
 The page is a confirmation for the user, not a guard against a hostile client. Whoever starts a sign-in holds its transaction id, so they can approve it themselves. What stops a stolen sign-in is the redirect-URI allow-list: the code only ever goes to a URI on it. Keep `allowedRedirectUriPatterns` to hosts you trust, such as `https://claude.ai/*` and loopback.
@@ -840,7 +861,7 @@ somamcp 2.0 drops FastMCP. If you need FastMCP, stay on somamcp `^1.5`, which ha
 
 - `createAzureProvider`, `createOAuthProxyProvider`
 - Stores: `createDiskStore`, `createMemoryStore`, `createEncryptedStore`
-- Types: `AzureProviderConfig`, `AzureSession`, `OAuthAuthProvider` (adds `upstreamTokens(bearer)` and `close()`), `OAuthSession`, `OAuthProxyConfig`, `UpstreamConfig`, `Lifetimes`, `ClaimsPolicy`, `OAuthError`, `TokenStore`, `DiskStoreOptions`, `UpstreamTokens`
+- Types: `AzureProviderConfig`, `AzureSession`, `OAuthAuthProvider` (adds `upstreamTokens(bearer, resource?)`, `revokeUser(subject)` and `close()`), `OAuthSession`, `OAuthProxyConfig`, `UpstreamConfig`, `Lifetimes`, `ClaimsPolicy`, `OAuthError`, `TokenStore`, `DiskStoreOptions`, `UpstreamTokens`
 
 **OAuth server** (`somamcp/oauth`)
 

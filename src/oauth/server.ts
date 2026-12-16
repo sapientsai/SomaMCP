@@ -9,6 +9,7 @@ import { createClientRegistry, parseRedirectPatterns } from "./clients.js"
 import { createGrants } from "./grants.js"
 import { createJwtSigner } from "./jwt.js"
 import { createRecords } from "./records.js"
+import { canonicalResource, createResources } from "./resources.js"
 import { isEncryptedStore } from "./stores/sealed.js"
 import type { TokenStore } from "./stores/types.js"
 import { createUpstream, type UpstreamConfig } from "./upstream.js"
@@ -57,8 +58,8 @@ export type Lifetimes = {
  * - `allowPlainPkce` — accept PKCE `plain` as well as `S256`. Defaults to false: OAuth 2.1 and
  *   the MCP spec require `S256`.
  * - `authorizationResponseIss` — send `iss` on redirects back to the client (RFC 9207). Defaults to true.
- * - `baseUrl` — the server's public URL. It is the issuer and audience of its tokens, so it
- *   must not change while tokens are in use. It must be an origin, with no path: creating the
+ * - `baseUrl` — the server's public URL. It is the issuer of its tokens, and their
+ *   audience unless `resources` is set, so it must not change while tokens are in use. It must be an origin, with no path: creating the
  *   server throws otherwise.
  * - `claims` — which upstream claims to copy into issued tokens. Off by default: tools get the
  *   user from the session, and clients treat the token as opaque.
@@ -75,6 +76,15 @@ export type Lifetimes = {
  *   turns it off. Creating the server throws on a negative or non-finite value.
  * - `refuseRegistration` — asked before each `/oauth/register`; a `Response` refuses it. See
  *   the field.
+ * - `resources` — the MCP servers this one signs people in for, by URL, such as
+ *   `https://mcp.example.com/mcp`. Each token is then for the one its sign-in named in `resource`
+ *   (RFC 8707), its `aud`, and opens no other; a refresh can't change it. A sign-in that names none,
+ *   several, or one off the list is refused with `invalid_target`. URLs match whatever the case of
+ *   the host, with or without one trailing slash. List this server's own MCP endpoint too if it
+ *   serves tools. People signed in before the list was set stay signed in, to this server alone;
+ *   taking an entry off ends its sign-ins. Creating the server throws on an empty list, or an entry
+ *   that isn't an absolute http(s) URL without a fragment. Unset, `resource` is ignored and every
+ *   token is for this server.
  * - `scopes` — the most the server asks the provider for. A client's `scope` narrows the list
  *   and never adds to it; `openid` and `offline_access` stay whenever the list has them.
  * - `store` — where clients, codes and tokens live. Defaults to memory.
@@ -113,6 +123,7 @@ export type OAuthProxyConfig = {
    */
   // eslint-disable-next-line functype/prefer-option -- consumer-facing callback; see the note in types/core.ts on why public types stay plain
   refuseRegistration?: (request: Request) => Response | undefined | Promise<Response | undefined>
+  resources?: ReadonlyArray<string>
   scopes: ReadonlyArray<string>
   store?: TokenStore
   subjectClaim?: string
@@ -169,7 +180,7 @@ const isOrigin = (baseUrl: string): boolean =>
 
 /**
  * @interop Refused when the server is created: the factory has no other way to report a bad
- * config. The string itself is kept as given, because it is the issuer and audience of live tokens.
+ * config. The string itself is kept as given, because live tokens carry it as their issuer.
  */
 const checkBaseUrl = (baseUrl: string): void => {
   if (!isOrigin(baseUrl))
@@ -222,7 +233,25 @@ const retryWindowOrThrow = (seconds: number | undefined): number => {
   return Math.floor(window)
 }
 
-export const createAuthorizationServer = (config: OAuthProxyConfig, platform: Platform) => {
+/** @interop Refused when the server is created: the factory has no other way to report a bad config. */
+const resourcesOrThrow = (resources: ReadonlyArray<string> | undefined): Option<ReadonlyArray<string>> => {
+  const configured = Option(resources)
+  if (configured.exists((list) => list.length === 0))
+    throw new Error("[somamcp/oauth] resources is empty, so no one could sign in. Leave it unset for a single server.")
+  const bad = configured.getOrElse(() => []).filter((uri) => canonicalResource(uri).isNone())
+  if (bad.length > 0)
+    throw new Error(
+      `[somamcp/oauth] resources must be absolute http(s) URLs with no fragment, such as https://mcp.example.com/mcp; got "${bad.join('", "')}".`,
+    )
+  return configured
+}
+
+/** `ownEndpoint` reads the MCP path this server is mounted at, once it is (resources.ts). */
+export const createAuthorizationServer = (
+  config: OAuthProxyConfig,
+  platform: Platform,
+  ownEndpoint: () => Option<string> = () => Option.none(),
+) => {
   const logger = config.logger ?? console
   // An unset, zero or negative lifetime takes the default: to a store, a ttl of 0 means "never expires".
   const lifetime = (name: keyof typeof DEFAULTS): number =>
@@ -303,7 +332,8 @@ export const createAuthorizationServer = (config: OAuthProxyConfig, platform: Pl
   })
   // Endpoints hang off the origin with one slash; the issuer stays `baseUrl` as given, trailing slash and all.
   const endpoint = (path: string): string => `${config.baseUrl.replace(/\/+$/, "")}${path}`
-  const signer = createJwtSigner(config.baseUrl, config.jwtSigningKey ?? generatedKey("jwtSigningKey"))
+  const resources = createResources(config.baseUrl, resourcesOrThrow(config.resources), ownEndpoint)
+  const signer = createJwtSigner(config.baseUrl, config.jwtSigningKey ?? generatedKey("jwtSigningKey"), resources.known)
   const authorization = createAuthorization(
     {
       acceptSignIn,
@@ -321,12 +351,14 @@ export const createAuthorizationServer = (config: OAuthProxyConfig, platform: Pl
     records,
     clients,
     upstream,
+    resources,
   )
   const grants = createGrants(
     {
       acceptSignIn,
       allowPlainPkce,
       defaultAccessTokenLifetime: lifetimes.accessToken,
+      issuer: config.baseUrl,
       refreshRetryWindow: retryWindowOrThrow(config.refreshRetryWindow),
       refreshTokenLifetime: lifetimes.refreshToken,
       scopeKey: config.upstream.scopeKey ?? ((scope) => scope),
@@ -338,6 +370,7 @@ export const createAuthorizationServer = (config: OAuthProxyConfig, platform: Pl
     clients,
     upstream,
     signer,
+    resources,
     createClaimsCopier(config.claims ?? false, logger),
     logger,
   )

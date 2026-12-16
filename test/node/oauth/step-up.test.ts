@@ -22,6 +22,7 @@ const signedIn = async (granted: ReadonlyArray<string>) => {
     tokenStorage: store,
   })
   const jwt = await createJwtSigner(BASE, "j").issue({
+    audience: BASE,
     clientId: "c",
     lifetime: 3600,
     scope: [...granted],

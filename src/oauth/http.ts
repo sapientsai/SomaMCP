@@ -13,6 +13,7 @@ import { fromBase64Url, fromUtf8 } from "../utils/bytes.js"
 import type { BrowserStep } from "./authorization.js"
 import { type OAuthError, toWireError, wireErrorBody } from "./errors.js"
 import { consentPage, errorPage, PAGE_SECURITY_HEADERS } from "./pages.js"
+import { resourceFor } from "./resources.js"
 import type { AuthorizationServer } from "./server.js"
 
 /** Registration, consent and token requests need a few KiB; this leaves room for a client's `jwks`. */
@@ -40,8 +41,6 @@ export const protectedResourceMetadataUrl = (resource: string): string =>
         return url.toString()
       },
     )
-
-const resourceFor = (issuer: string, endpoint: string): string => `${issuer.replace(/\/+$/, "")}${endpoint}`
 
 /** What a 401 tells the client about a failure: a `UserError`'s message, else nothing internal. */
 const challengeMessage = (error: unknown, logger: Pick<Logger, "error">): string => {
@@ -121,6 +120,10 @@ const keptAlive = <A>(c: Context, work: Promise<A>): Promise<A> => {
     .forEach((ctx) => ctx.waitUntil(work.catch(() => undefined)))
   return work
 }
+
+/** Every `resource` given. An empty one counts as absent (RFC 6749 §3.1, §3.2). */
+const resourcesIn = (params: URLSearchParams): ReadonlyArray<string> =>
+  params.getAll("resource").filter((value) => value !== "")
 
 /** `id:secret` split at the first colon, each part form-decoded (RFC 6749 §2.3.1). */
 const splitCredentials = (decoded: string): { id: string; secret: string } => {
@@ -241,9 +244,10 @@ export const createOAuthRoutes = (
       },
       {
         handler: (c) =>
-          guarded("authorization", async () =>
-            browser(c, await server.authorize(Object.fromEntries(new URL(c.req.url).searchParams))),
-          ),
+          guarded("authorization", async () => {
+            const params = new URL(c.req.url).searchParams
+            return browser(c, await server.authorize(Object.fromEntries(params), resourcesIn(params)))
+          }),
         method: "GET",
         path: "/oauth/authorize",
       },
@@ -276,6 +280,7 @@ export const createOAuthRoutes = (
                   codeVerifier: field("code_verifier").orUndefined(),
                   grantType: form.get("grant_type") ?? "",
                   refreshToken: field("refresh_token").orUndefined(),
+                  resource: resourcesIn(form),
                   scope: field("scope").orUndefined(),
                 }),
               )

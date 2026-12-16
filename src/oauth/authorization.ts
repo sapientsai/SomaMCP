@@ -14,6 +14,7 @@ import type { ClientRegistry } from "./clients.js"
 import { OAuthError as Errors, type OAuthError, toWireError } from "./errors.js"
 import { createPkcePair, isPkceMethod } from "./pkce.js"
 import type { PendingAuthorization, Records, UpstreamTokens } from "./records.js"
+import type { Resources } from "./resources.js"
 import { narrowScope, splitScope } from "./scopes.js"
 import { randomToken } from "./secrets.js"
 import type { Upstream } from "./upstream.js"
@@ -63,6 +64,7 @@ export const createAuthorization = (
   records: Records,
   clients: ClientRegistry,
   upstream: Upstream,
+  resources: Resources,
 ) => {
   const secondsFromNow = (seconds: number): Date => new Date(Date.now() + seconds * 1000)
 
@@ -119,7 +121,11 @@ export const createAuthorization = (
     return Option.none()
   }
 
-  const authorize = async (params: Partial<Record<string, string>>): Promise<Either<OAuthError, BrowserStep>> => {
+  /** `resource` comes apart from the rest, because RFC 8707 lets a client repeat it. */
+  const authorize = async (
+    params: Partial<Record<string, string>>,
+    resource: ReadonlyArray<string> = [],
+  ): Promise<Either<OAuthError, BrowserStep>> => {
     const clientId = params.client_id ?? ""
     const redirectUri = params.redirect_uri ?? ""
     if (clientId === "" || redirectUri === "")
@@ -140,7 +146,7 @@ export const createAuthorization = (
     // RFC 7636 §4.3: a challenge without a method is "plain".
     const method = params.code_challenge_method ?? "plain"
     /** Saves the verified request and sends the user on: to the consent page, or to the provider. */
-    const begin = async (): Promise<Either<OAuthError, BrowserStep>> => {
+    const begin = async (audience: string): Promise<Either<OAuthError, BrowserStep>> => {
       const ownPkce = await createPkcePair()
       const request: PendingAuthorization = {
         clientCallbackUrl: redirectUri,
@@ -152,6 +158,7 @@ export const createAuthorization = (
         id: randomToken(),
         proxyCodeChallenge: ownPkce.challenge,
         proxyCodeVerifier: ownPkce.verifier,
+        resource: audience === settings.issuer ? undefined : audience,
         // A copy: the stored record's schema holds a mutable array.
         scope: [
           ...Option(params.scope)
@@ -177,9 +184,13 @@ export const createAuthorization = (
         },
       })
     }
-    return pkceProblem(challenge, method).foldAsync<Either<OAuthError, BrowserStep>>(
-      () => begin(),
+    const audience = pkceProblem(challenge, method).fold(
+      () => resources.forSignIn(resource),
+      (problem) => Left<OAuthError, string>(problem),
+    )
+    return audience.foldAsync<Either<OAuthError, BrowserStep>>(
       (problem) => Right(errorToClient(redirectUri, state, problem)),
+      begin,
     )
   }
 
@@ -223,6 +234,7 @@ export const createAuthorization = (
       codeChallengeMethod: request.clientCodeChallengeMethod,
       createdAt: new Date(),
       expiresAt: secondsFromNow(settings.authorizationCodeLifetime),
+      resource: request.resource,
       transactionId: request.id,
       upstreamTokens: tokens,
     })

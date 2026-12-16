@@ -96,7 +96,14 @@ describe("the JWT signer", () => {
   const ISSUER = "https://mcp.test"
   const signer = createJwtSigner(ISSUER, "signing-secret")
   const issue = (lifetime = 3600, extraClaims?: Record<string, unknown>) =>
-    signer.issue({ clientId: "client-1", extraClaims, lifetime, scope: ["User.Read", "Mail.Read"], use: "access" })
+    signer.issue({
+      audience: ISSUER,
+      clientId: "client-1",
+      extraClaims,
+      lifetime,
+      scope: ["User.Read", "Mail.Read"],
+      use: "access",
+    })
   /** Why `token` fails to verify, or "ok". */
   const why = async (token: string): Promise<string> =>
     (await signer.verify(token)).fold(
@@ -165,6 +172,7 @@ describe("the JWT signer", () => {
 
   it("rejects a token signed with another secret", async () => {
     const other = await createJwtSigner(ISSUER, "another-secret").issue({
+      audience: ISSUER,
       clientId: "c",
       lifetime: 60,
       scope: [],
@@ -201,12 +209,21 @@ describe("the JWT signer", () => {
 
   it("rejects a token from another issuer or for another audience", async () => {
     const elsewhere = await createJwtSigner("https://other.test", "signing-secret").issue({
+      audience: "https://other.test",
       clientId: "c",
       lifetime: 60,
       scope: [],
       use: "access",
     })
     expect(await why(elsewhere.token)).toBe("wrong issuer")
+    const forAnother = await signer.issue({
+      audience: "https://other.test/mcp",
+      clientId: "c",
+      lifetime: 60,
+      scope: [],
+      use: "access",
+    })
+    expect(await why(forAnother.token)).toBe("wrong audience")
   })
 
   it("rejects a header that names another algorithm, even with a valid signature", async () => {

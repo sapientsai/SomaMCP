@@ -230,6 +230,7 @@ describe("revokeUser through the provider", () => {
     const provider = azure({ tokenStorage: store })
     // The grant and its upstream tokens as the token endpoint would have saved them.
     const jwt = await createJwtSigner(BASE, "j").issue({
+      audience: BASE,
       clientId: "c",
       lifetime: 3600,
       scope: ["openid"],
