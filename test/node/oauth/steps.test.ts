@@ -244,13 +244,55 @@ describe("afterSignIn", () => {
     const { answer } = await signInAs(env, browser, "avery")
     const resumeUrl = `/oauth/resume?transaction_id=${to(answer).searchParams.get("state") ?? ""}`
     vi.setSystemTime(Date.now() + 590_000)
-    expect(to(await browser.visit(resumeUrl)).origin + to(answer).pathname).toBe(VENDOR)
+    const again = to(await browser.visit(resumeUrl))
+    expect(again.origin + again.pathname).toBe(VENDOR)
     vi.setSystemTime(Date.now() + 11_000)
     env.connected.add("avery")
     const late = await browser.visit(resumeUrl)
     expect(late.status).toBe(400)
     expect(await late.json()).toMatchObject({ error_description: expect.stringContaining("expired") as string })
     expect(codesIn(env.saves)).toEqual([])
+  })
+
+  it("is refused, and never asked, when openid is in the scopes and no id token came", async () => {
+    const env = setup()
+    const browser = openBrowser(env)
+    const { callback } = await throughConsent(env, browser)
+    env.fake.queue(json({ access_token: "a" }))
+    const back = to(await browser.visit(callback))
+    expect(back.searchParams.get("error")).toBe("access_denied")
+    expect(back.searchParams.get("error_description")).toContain("no id token")
+    expect(env.steps).toEqual([])
+    expect(codesIn(env.saves)).toEqual([])
+  })
+
+  it("still runs with empty claims when the scopes leave out openid", async () => {
+    const env = setup({ scopes: ["User.Read"] })
+    const browser = openBrowser(env)
+    const { callback } = await throughConsent(env, browser)
+    env.fake.queue(json({ access_token: "a" }))
+    const answer = to(await browser.visit(callback))
+    expect(answer.origin + answer.pathname).toBe(VENDOR)
+    expect(env.steps[0]?.claims).toEqual({})
+  })
+
+  it("issues no code when it returns something that isn't a Response", async () => {
+    const env = setup({ afterSignIn: (() => ({})) as unknown as OAuthProxyConfig["afterSignIn"] })
+    const { answer } = await signInAs(env, openBrowser(env), "avery")
+    expect(to(answer).searchParams.get("error")).toBe("server_error")
+    expect(codesIn(env.saves)).toEqual([])
+  })
+
+  it("issues no code to a client whose registration lapsed while the sign-in was paused", async () => {
+    const { store } = spyStore()
+    const env = setup({ store })
+    const browser = openBrowser(env)
+    const { answer, clientId } = await signInAs(env, browser, "avery")
+    env.connected.add("avery")
+    await store.delete(`client:${clientId}`)
+    const resumed = await browser.visit(`/oauth/resume?transaction_id=${to(answer).searchParams.get("state") ?? ""}`)
+    expect(resumed.status).toBe(400)
+    expect(await resumed.json()).toMatchObject({ error: "invalid_client" })
   })
 
   it("checks acceptSignIn first, and again on resume", async () => {

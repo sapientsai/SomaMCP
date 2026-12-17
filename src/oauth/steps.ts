@@ -17,7 +17,9 @@ import { sameSecret } from "./secrets.js"
 /**
  * A sign-in that `acceptSignIn` let through and whose code isn't issued yet.
  *
- * - `claims` — the id token's claims, or `{}` when the provider sent none (no `openid` scope).
+ * - `claims` — the id token's claims. `{}` when the server's scopes leave out `openid`: there is then
+ *   nothing to tell one person from another, so don't key an account by it. With `openid`, a sign-in
+ *   without an id token is refused before this.
  * - `resumeUrl` — where to send the browser when the step is done.
  * - `transactionId` — names the sign-in to `pausedSignIn`. Use it as the `state` of the step's own
  *   OAuth request.
@@ -35,6 +37,10 @@ export type AfterSignIn = (step: SignInStep) => Response | undefined | Promise<R
 /** Right: what to show, if anything. Left: the step itself failed, so no code may be issued. */
 export type NextStep = (step: SignInStep) => Promise<Either<OAuthError, Option<Response>>>
 
+/** By shape, not `instanceof`: a runtime or a Node adapter can hold more than one `Response` class. */
+const isResponse = (given: unknown): boolean =>
+  typeof given === "object" && given !== null && "headers" in given && "status" in given && "body" in given
+
 export const createNextStep =
   (after: AfterSignIn, logger: Pick<Logger, "error">): NextStep =>
   async (step) =>
@@ -45,7 +51,13 @@ export const createNextStep =
         logger.error("[somamcp/oauth] afterSignIn failed, so no code was issued:", error)
         return Left<OAuthError, Option<Response>>(Errors.stepFailed())
       },
-      (response) => Right<OAuthError, Option<Response>>(Option(response)),
+      (response) => {
+        if (Option(response).exists((given) => !isResponse(given))) {
+          logger.error("[somamcp/oauth] afterSignIn returned something other than a Response, so no code was issued.")
+          return Left<OAuthError, Option<Response>>(Errors.stepFailed())
+        }
+        return Right<OAuthError, Option<Response>>(Option(response))
+      },
     )
 
 /**
