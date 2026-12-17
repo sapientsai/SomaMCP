@@ -312,8 +312,8 @@ server.addRoute({
   handler: async (c) => {
     // Whose sign-in this is. undefined when it expired, or this is another browser.
     const step = await auth.pausedSignIn(c.req.raw, c.req.query("state") ?? "")
-    if (!step) return c.text("Start again from your app.", 400)
-    await connections.save(String(step.claims.sub), await redeemVendorCode(c.req.query("code")))
+    if (typeof step?.claims.sub !== "string") return c.text("Start again from your app.", 400)
+    await connections.save(step.claims.sub, await redeemVendorCode(c.req.query("code")))
     return c.redirect(step.resumeUrl)
   },
   method: "GET",
@@ -394,8 +394,9 @@ Without `resources`, `resource` is ignored and every token is for this server.
 export class Tokens extends WorkerEntrypoint {
   async check(token: string, resource: string) {
     const session = await auth.sessionFor(token, resource)
-    if (!session || (await isSuspended(session.claims.sub))) return undefined
-    return { scopes: session.scopes, sub: String(session.claims.sub) }
+    const sub = session?.claims.sub
+    if (!session || typeof sub !== "string" || (await isSuspended(sub))) return undefined
+    return { scopes: session.scopes, sub }
   }
 }
 
