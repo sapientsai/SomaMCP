@@ -115,6 +115,45 @@ const registryAuth = createOAuthProxyProvider({
 })
 const registry = createServer({ auth: registryAuth, enableDashboard: false, name: "registry-worker", version: "1.0.0" })
 
+/** A sign-in server that has people connect a vendor account before the client gets its code. */
+const connected = new Set<string>()
+const stepAuth = createOAuthProxyProvider({
+  afterSignIn: async ({ claims, transactionId }) => {
+    await new Promise((done) => setTimeout(done, 5))
+    return connected.has(String(claims.sub))
+      ? undefined
+      : Response.redirect(`https://vendor.example/authorize?${new URLSearchParams({ state: transactionId })}`)
+  },
+  allowedRedirectUriPatterns: ["https://claude.ai/*"],
+  baseUrl: "https://steps.test",
+  consentRequired: false,
+  encryptionKey: "an-encryption-key-of-32-characters!",
+  fetch: async () => Response.json({ access_token: "upstream-1", id_token: unsigned({ sub: "avery" }) }),
+  jwtSigningKey: "a-signing-key-of-at-least-32-characters",
+  logger: { error: () => {}, warn: () => {} },
+  scopes: ["openid"],
+  store: createMemoryStore(),
+  upstream: {
+    authorizationEndpoint: "https://login.example/authorize",
+    clientId: "upstream-client",
+    clientSecret: "upstream-secret",
+    name: "Example",
+    tokenEndpoint: "https://login.example/token",
+  },
+})
+const steps = createServer({ auth: stepAuth, enableDashboard: false, name: "steps-worker", version: "1.0.0" })
+steps.addRoute({
+  handler: async (c) => {
+    const step = await stepAuth.pausedSignIn(c.req.raw, c.req.query("state") ?? "")
+    if (step === undefined) return new Response("Not your sign-in.", { status: 400 })
+    connected.add(String(step.claims.sub))
+    return Response.redirect(step.resumeUrl)
+  },
+  method: "GET",
+  path: "/connect/callback",
+  protected: false,
+})
+
 /** Sets an account's status when the request names one, and answers with what `acceptSignIn` was asked. */
 const manage = (request: Request): Response => {
   const params = new URL(request.url).searchParams
@@ -154,6 +193,7 @@ export default {
     const { host } = new URL(request.url)
     if (host === "check.test") return check(request)
     if (host === "accounts.test") return manage(request)
+    if (host === "steps.test") return steps.fetch(request, env, ctx)
     if (host === "registry.test") return registry.fetch(request, env, ctx)
     if (host === "gateway.test") return gateway.fetch(request, env, ctx)
     return (host === "azure.test" ? azure : server).fetch(request, env, ctx)

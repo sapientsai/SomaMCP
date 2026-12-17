@@ -10,13 +10,21 @@ import type { Either } from "functype"
 import { Left, Option, Right } from "functype"
 
 import type { SignInCheck } from "./acceptance.js"
+import { idTokenClaims } from "./claims.js"
 import type { ClientRegistry } from "./clients.js"
 import { OAuthError as Errors, type OAuthError, toWireError } from "./errors.js"
 import { createPkcePair, isPkceMethod } from "./pkce.js"
-import type { PendingAuthorization, Records, UpstreamTokens } from "./records.js"
+import {
+  type PausedSignIn,
+  type PendingAuthorization,
+  type Records,
+  secondsUntil,
+  type UpstreamTokens,
+} from "./records.js"
 import type { Resources } from "./resources.js"
 import { narrowScope, splitScope } from "./scopes.js"
 import { randomToken } from "./secrets.js"
+import { createBrowserCookie, type NextStep, type SignInStep } from "./steps.js"
 import type { Upstream } from "./upstream.js"
 
 /** What the consent page shows. Everything except `transactionId` is for the user's eyes. */
@@ -33,13 +41,18 @@ export type ConsentScreen = {
   transactionId: string
 }
 
+/** `cookie` is the `Set-Cookie` that ties the sign-in to this browser, on the response that starts one. */
 export type BrowserStep =
-  | { readonly _tag: "Redirect"; readonly location: string }
-  | { readonly _tag: "Consent"; readonly screen: ConsentScreen }
+  | { readonly _tag: "Redirect"; readonly cookie: Option<string>; readonly location: string }
+  | { readonly _tag: "Consent"; readonly cookie: Option<string>; readonly screen: ConsentScreen }
+  /** What `afterSignIn` wants the user to see. */
+  | { readonly _tag: "Respond"; readonly response: Response }
 
 export type AuthorizationSettings = {
   /** The caller's `acceptSignIn`, if there is one. */
   acceptSignIn: Option<SignInCheck>
+  /** The caller's `afterSignIn`, if there is one. With it, a sign-in must finish in the browser that started it. */
+  afterSignIn: Option<NextStep>
   allowPlainPkce: boolean
   authorizationCodeLifetime: number
   /** `<baseUrl>/oauth/callback`: the redirect URI registered with the provider. */
@@ -50,12 +63,18 @@ export type AuthorizationSettings = {
   /** The server's base URL, sent back as `iss` (RFC 9207) when `sendIssuer` is on. */
   issuer: string
   providerName: string
+  /** `<baseUrl>/oauth/resume`: where a paused sign-in goes on. */
+  resumeUrl: string
   scopes: ReadonlyArray<string>
   sendIssuer: boolean
   transactionLifetime: number
 }
 
-const redirect = (location: string): BrowserStep => ({ _tag: "Redirect", location })
+const redirect = (location: string, cookie: Option<string> = Option.none()): BrowserStep => ({
+  _tag: "Redirect",
+  cookie,
+  location,
+})
 
 const hostOf = (uri: string): string => new URL(uri).host
 
@@ -66,6 +85,17 @@ export const createAuthorization = (
   upstream: Upstream,
   resources: Resources,
 ) => {
+  const browserCookie = createBrowserCookie(settings.issuer)
+
+  /** Whether the request with these cookies comes from the browser that started `request`. */
+  const sameBrowser = (request: PendingAuthorization, cookies: string): boolean =>
+    Option(request.browser).exists((secret) => browserCookie.holds(cookies, request.id, secret))
+
+  const otherBrowser = (): OAuthError =>
+    Errors.invalidRequest(
+      "This sign-in was started in another browser, or its cookie is missing. Allow cookies for this site, then start again from your app.",
+    )
+
   const secondsFromNow = (seconds: number): Date => new Date(Date.now() + seconds * 1000)
 
   /** Back to the client's redirect URI with `params`, its `state`, and `iss` when enabled. */
@@ -88,7 +118,7 @@ export const createAuthorization = (
     })
   }
 
-  const toProvider = (request: PendingAuthorization): BrowserStep =>
+  const toProvider = (request: PendingAuthorization, cookie: Option<string> = Option.none()): BrowserStep =>
     redirect(
       upstream.authorizationUrl({
         challenge: request.proxyCodeChallenge,
@@ -96,6 +126,7 @@ export const createAuthorization = (
         scope: request.scope,
         state: request.id,
       }),
+      cookie,
     )
 
   /**
@@ -149,6 +180,7 @@ export const createAuthorization = (
     const begin = async (audience: string): Promise<Either<OAuthError, BrowserStep>> => {
       const ownPkce = await createPkcePair()
       const request: PendingAuthorization = {
+        browser: settings.afterSignIn.map(() => randomToken()).orUndefined(),
         clientCallbackUrl: redirectUri,
         clientCodeChallenge: challenge.getOrElse(() => ""),
         clientCodeChallengeMethod: method,
@@ -168,9 +200,13 @@ export const createAuthorization = (
         state,
       }
       await records.pending.save(request)
-      if (!settings.consentRequired) return Right(toProvider(request))
+      const cookie = Option(request.browser).map((secret) =>
+        browserCookie.set(request.id, secret, secondsUntil(request.expiresAt)),
+      )
+      if (!settings.consentRequired) return Right(toProvider(request, cookie))
       return Right({
         _tag: "Consent",
+        cookie,
         screen: {
           action: settings.consentUrl,
           clientName: client
@@ -269,23 +305,86 @@ export const createAuthorization = (
           ),
     )
 
-  /** Issue the client its code, unless `acceptSignIn` refuses who signed in, or fails. */
-  const finish = async (
-    request: PendingAuthorization,
-    tokens: UpstreamTokens,
-    back: (error: OAuthError) => BrowserStep,
-  ): Promise<BrowserStep> =>
-    (await refusal(request, tokens)).fold(
-      (failed) => Promise.resolve(back(failed)),
-      (refused) =>
-        refused.fold(
-          () => issueCode(request, tokens),
-          (reason) => Promise.resolve(back(Errors.providerRejected("access_denied", Option(reason)))),
+  const backToClient = (request: PendingAuthorization, error: OAuthError): BrowserStep =>
+    errorToClient(request.clientCallbackUrl, request.state, error)
+
+  /** What `afterSignIn` and `pausedSignIn` tell the caller about a sign-in. */
+  const describe = ({ request, tokens }: PausedSignIn): SignInStep => ({
+    claims: Option(tokens.idToken)
+      .map(idTokenClaims)
+      .getOrElse(() => ({})),
+    clientId: request.clientId,
+    resource: request.resource ?? settings.issuer,
+    resumeUrl: `${settings.resumeUrl}?${new URLSearchParams({ transaction_id: request.id })}`,
+    tokens,
+    transactionId: request.id,
+  })
+
+  /** Kept before the user sees the step, so it is there when they come back. */
+  const pause = async (signIn: PausedSignIn, response: Response): Promise<BrowserStep> => {
+    await records.paused.save(signIn)
+    return { _tag: "Respond", response }
+  }
+
+  /** The user's next step, if `afterSignIn` has one, and otherwise the client's code. */
+  const stepOrCode = (signIn: PausedSignIn): Promise<BrowserStep> =>
+    settings.afterSignIn.fold(
+      () => issueCode(signIn.request, signIn.tokens),
+      async (next) =>
+        (await next(describe(signIn))).foldAsync<BrowserStep>(
+          (failed) => backToClient(signIn.request, failed),
+          (response) =>
+            response.fold(
+              () => issueCode(signIn.request, signIn.tokens),
+              (shown) => pause(signIn, shown),
+            ),
         ),
     )
 
+  /**
+   * From the provider's tokens to the client's code, unless `acceptSignIn` refuses who signed in, or
+   * fails. A resumed sign-in comes through here too, so it is checked again and can skip nothing.
+   */
+  const finish = async (signIn: PausedSignIn): Promise<BrowserStep> =>
+    (await refusal(signIn.request, signIn.tokens)).foldAsync<BrowserStep>(
+      (failed) => backToClient(signIn.request, failed),
+      (refused) =>
+        refused.foldAsync<BrowserStep>(
+          () => stepOrCode(signIn),
+          (reason) => backToClient(signIn.request, Errors.providerRejected("access_denied", Option(reason))),
+        ),
+    )
+
+  /** A paused sign-in, for the browser that started it alone. */
+  const paused = async (id: string, cookies: string): Promise<Either<OAuthError, PausedSignIn>> =>
+    (await records.paused.find(id))
+      .toEither(Errors.invalidRequest("This sign-in has expired or was already completed. Start again from your app."))
+      .filterOrElse(({ request }) => sameBrowser(request, cookies), otherBrowser)
+
+  /** The paused sign-in `id`, for a route that does the step itself. */
+  const pausedSignIn = async (id: string, cookies: string): Promise<Option<SignInStep>> =>
+    (await paused(id, cookies)).toOption().map(describe)
+
+  /** Back from the step: ends the sign-in, or shows what `afterSignIn` still wants. */
+  const resume = async (url: URL, cookies: string): Promise<Either<OAuthError, BrowserStep>> => {
+    const id = url.searchParams.get("transaction_id") ?? ""
+    // Checked where it lies, so a request from another browser can't end someone's sign-in.
+    return (await paused(id, cookies)).foldAsync<Either<OAuthError, BrowserStep>>(
+      (problem) => Left(problem),
+      async () =>
+        (await records.paused.take(id)).foldAsync<Either<OAuthError, BrowserStep>>(
+          () => Left(Errors.invalidRequest("This sign-in was already completed.")),
+          async (signIn) =>
+            (await notReturnable(signIn.request)).foldAsync<Either<OAuthError, BrowserStep>>(
+              async () => Right(await finish(signIn)),
+              (problem) => Left(problem),
+            ),
+        ),
+    )
+  }
+
   /** The provider sends the user back here, with a code or with an error. */
-  const callback = async (url: URL): Promise<Either<OAuthError, BrowserStep>> => {
+  const callback = async (url: URL, cookies = ""): Promise<Either<OAuthError, BrowserStep>> => {
     const state = url.searchParams.get("state") ?? ""
     if (state === "") return Left(Errors.invalidRequest("The provider's response has no state."))
     // Consumed whatever the outcome, so one sign-in cannot be completed twice.
@@ -293,19 +392,24 @@ export const createAuthorization = (
       () => Left(Errors.invalidRequest("This sign-in request has expired or was already completed.")),
       async (request) =>
         (await notReturnable(request)).foldAsync<Either<OAuthError, BrowserStep>>(
-          () => complete(request, url),
+          () => complete(request, url, cookies),
           (problem) => Left(problem),
         ),
     )
   }
 
   /** Finishes a sign-in the provider sent back, whose request can still return to its client. */
-  const complete = async (request: PendingAuthorization, url: URL): Promise<Either<OAuthError, BrowserStep>> => {
+  const complete = async (
+    request: PendingAuthorization,
+    url: URL,
+    cookies: string,
+  ): Promise<Either<OAuthError, BrowserStep>> => {
     // Without consent on record, the user was sent to the provider some other way than the consent page.
     if (settings.consentRequired && request.consentGiven !== true)
       return Left(Errors.invalidRequest("This sign-in request was not approved on the consent page."))
+    if (settings.afterSignIn.isSome() && !sameBrowser(request, cookies)) return Left(otherBrowser())
 
-    const back = (error: OAuthError): BrowserStep => errorToClient(request.clientCallbackUrl, request.state, error)
+    const back = (error: OAuthError): BrowserStep => backToClient(request, error)
     const providerError = Option(url.searchParams.get("error")).filter((e) => e !== "")
     if (providerError.isSome())
       return Right(
@@ -328,9 +432,9 @@ export const createAuthorization = (
     })
     return exchanged.fold(
       (error) => Promise.resolve(Right<OAuthError, BrowserStep>(back(error))),
-      async (tokens) => Right<OAuthError, BrowserStep>(await finish(request, tokens, back)),
+      async (tokens) => Right<OAuthError, BrowserStep>(await finish({ request, tokens })),
     )
   }
 
-  return { authorize, callback, decide }
+  return { authorize, callback, decide, pausedSignIn, resume }
 }

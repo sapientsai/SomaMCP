@@ -28,6 +28,8 @@ export type OAuthError =
   | { readonly _tag: "SignInRefused"; readonly reason: string }
   /** `acceptSignIn` itself failed, which says nothing about the account. Nothing is issued; a refresh can be retried. */
   | { readonly _tag: "SignInUnchecked" }
+  /** `afterSignIn` failed, so the sign-in ended with no code. */
+  | { readonly _tag: "StepFailed" }
 
 export const OAuthError = {
   invalidGrant: (reason: string): OAuthError => ({ _tag: "InvalidGrant", reason }),
@@ -43,6 +45,7 @@ export const OAuthError = {
   redirectUriNotAllowed: (uri: string): OAuthError => ({ _tag: "RedirectUriNotAllowed", uri }),
   signInRefused: (reason: string): OAuthError => ({ _tag: "SignInRefused", reason }),
   signInUnchecked: (): OAuthError => ({ _tag: "SignInUnchecked" }),
+  stepFailed: (): OAuthError => ({ _tag: "StepFailed" }),
   unknownClient: (clientId: string): OAuthError => ({ _tag: "UnknownClient", clientId }),
   unsupportedGrantType: (grantType: string): OAuthError => ({ _tag: "UnsupportedGrantType", grantType }),
   unsupportedResponseType: (responseType: string): OAuthError => ({
@@ -92,6 +95,8 @@ export const toWireError = (error: OAuthError): WireError => {
     // Never invalid_grant: the session is kept, and a client that drops its token would lose it.
     case "SignInUnchecked":
       return wire("server_error", "The server could not check this account. Try again.", 503)
+    case "StepFailed":
+      return wire("server_error", "The server could not finish this sign-in. Try again.", 503)
   }
 }
 

@@ -264,6 +264,44 @@ describe("somamcp/oauth in workerd (no nodejs_compat)", () => {
     })
   })
 
+  it("pauses a sign-in for a step, in one browser, and issues the code when it resumes", async () => {
+    const at = async (url: string, cookie = "", init: RequestInit = {}): Promise<Response> =>
+      (await mf.dispatchFetch(new URL(url, "https://steps.test").toString(), {
+        ...init,
+        headers: { ...init.headers, ...(cookie === "" ? {} : { cookie }) },
+        redirect: "manual",
+      } as never)) as unknown as Response
+    const { client_id } = (await (
+      await at("/oauth/register", "", {
+        body: JSON.stringify({ redirect_uris: [CALLBACK] }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      })
+    ).json()) as { client_id: string }
+    const started = await at(
+      `/oauth/authorize?${new URLSearchParams({
+        client_id,
+        code_challenge: createHash("sha256").update("a-verifier").digest("base64url"),
+        code_challenge_method: "S256",
+        redirect_uri: CALLBACK,
+        response_type: "code",
+      })}`,
+    )
+    const cookie = (started.headers.get("set-cookie") ?? "").split(";")[0] ?? ""
+    expect(cookie).toContain("__Host-somamcp-sign-in-")
+    const state = locationOf(started).searchParams.get("state") ?? ""
+
+    const vendor = locationOf(await at(`/oauth/callback?code=c&state=${state}`, cookie))
+    expect(vendor.origin).toBe("https://vendor.example")
+    const back = `/connect/callback?state=${vendor.searchParams.get("state") ?? ""}`
+    expect((await at(back)).status).toBe(400)
+    const resume = locationOf(await at(back, cookie)).toString()
+    expect((await at(resume)).status).toBe(400)
+    const done = locationOf(await at(resume, cookie))
+    expect(done.origin + done.pathname).toBe(CALLBACK)
+    expect(done.searchParams.has("code")).toBe(true)
+  })
+
   it("builds the Azure provider at module scope, and serves its metadata", async () => {
     const res = (await mf.dispatchFetch(
       "https://azure.test/.well-known/oauth-authorization-server",
