@@ -155,7 +155,14 @@ describe("checking a token", () => {
     expect(res.status).toBe(401)
   })
 
-  it.each([true, "avery", 1])("refuses %j from verify, which is neither a session nor a no", async (answer) => {
+  it.each([
+    ["true", true],
+    ["a string", "avery"],
+    ["a number", 1],
+    ["no rows", []],
+    ["rows", [{ sub: "avery" }]],
+    ["an unread Response", new Response("no", { status: 401 })],
+  ])("refuses %s from verify, which is neither a session nor a no", async (_what, answer) => {
     const error = vi.fn()
     const res = await setup({ logger: { error }, verify: () => answer as unknown as Session }).call("opaque")
     expect(res.status).toBe(503)
@@ -222,10 +229,12 @@ describe("when verify fails", () => {
   })
 
   it("sends a UserError's message whole in the body, and what a header can carry of it in the header", async () => {
-    const message = "Your account is “paused”…\nAsk an admin."
+    const message = 'Your account is “paused”…\nAsk "ops\\admin".'
     const res = await setup({ verify: () => Promise.reject(new UserError(message)) }).call("t")
     expect(res.status).toBe(401)
-    expect(res.headers.get("www-authenticate")).toContain('error_description="Your account is ?paused???Ask an admin."')
+    expect(res.headers.get("www-authenticate")).toContain(
+      'error_description="Your account is ?paused???Ask \\"ops\\\\admin\\"."',
+    )
     expect(await res.json()).toMatchObject({ error: { message } })
   })
 

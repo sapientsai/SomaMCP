@@ -30,7 +30,7 @@ import { canonicalResource, resourceFor, sameResource } from "./resources.js"
  *   see as `context.session`, or `undefined` for a token that isn't valid. It must pass `resource` on,
  *   and the sign-in server must refuse a token for any other; somamcp's `sessionFor` and
  *   `upstreamTokens` do. A JWT whose `aud` doesn't name this server's URL is refused before it is asked.
- *   Any object is a session, so return `undefined` for an answer like `{ active: false }`. Return only
+ *   Any plain object is a session, so return `undefined` for an answer like `{ active: false }`. Return only
  *   the fields tools need: `sessionFor`'s whole session holds the provider's refresh token.
  *   It runs on every MCP request, so the sign-in server can end a session at once.
  *   If it throws or rejects, the request gets a 503 and the error is logged: the token may be good,
@@ -69,6 +69,9 @@ const mayBeFor = (token: string, resource: string): boolean =>
         ),
     )
 
+const isSession = (answer: unknown): boolean =>
+  typeof answer === "object" && answer !== null && !Array.isArray(answer) && !(answer instanceof Response)
+
 const unavailable = (): Response =>
   json(
     { error: { code: -32000, message: "The sign-in server could not be asked. Try again." }, id: null, jsonrpc: "2.0" },
@@ -93,8 +96,8 @@ export const createResourceServerProvider = <S extends SessionAuth = SessionAuth
   })
 
   /**
-   * What `verify` answered: a session, which is an object, or none. Anything else it could resolve
-   * with, such as `true` from an untyped binding, is a mistake that must not count as a session.
+   * What `verify` answered: a session, or none. Anything else it could resolve with from an untyped
+   * binding, such as `true`, no rows as `[]`, or a `Response` nobody read, must not count as a session.
    * Left is what it threw or rejected with, as it was, even when that is `undefined`. Not
    * `Try.fromPromise`, which turns a rejected `Response` into an `Error`.
    */
@@ -103,10 +106,12 @@ export const createResourceServerProvider = <S extends SessionAuth = SessionAuth
       .then(() => config.verify(token, resource))
       .then(
         (answer: unknown) => {
-          if (typeof answer === "object" && answer !== null) return Right<unknown, Option<S>>(Option(answer as S))
+          if (isSession(answer)) return Right<unknown, Option<S>>(Option(answer as S))
           return answer
             ? Left<unknown, Option<S>>(
-                new Error(`verify must return a session object or undefined, not a ${typeof answer}`),
+                new Error(
+                  `verify must return a session object or undefined, not ${Array.isArray(answer) ? "an array" : answer instanceof Response ? "a Response" : `a ${typeof answer}`}`,
+                ),
               )
             : Right<unknown, Option<S>>(Option.none<S>())
         },
