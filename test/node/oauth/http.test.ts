@@ -4,7 +4,7 @@ import { z } from "zod"
 
 import { type AzureSession, createAzureProvider, createMemoryStore, createServer } from "../../../src/node/index.js"
 import type { SignInContext } from "../../../src/oauth/acceptance.js"
-import { mcpChallenge } from "../../../src/oauth/http.js"
+import { mcpChallenge } from "../../../src/oauth/protectedResource.js"
 import type { OAuthAuthProvider } from "../../../src/oauth/provider.js"
 import { UserError } from "../../../src/types/core.js"
 import { rawRequest } from "../../backend/sdk-clients.js"
@@ -703,6 +703,19 @@ describe("who signed in", () => {
       upn: "avery@contoso.example",
     })
     expect(session?.claims).toMatchObject({ name: "Avery Example", tid: TENANT })
+  })
+
+  it("gives sessionFor's caller the same session tools get, and nothing for another resource or a bad token", async () => {
+    const env = setup({ scopes: ["openid", "User.Read"] })
+    withIdToken(env, person(TENANT))
+    const { tokens } = await signIn(env)
+    const bearer = tokens.access_token ?? ""
+    const session = await env.auth.sessionFor(bearer)
+    expect(session?.upn).toBe("avery@contoso.example")
+    expect(session).toEqual(await sessionFor(env, bearer))
+    expect(await env.auth.sessionFor(bearer, `${BASE}/mcp`)).toEqual(session)
+    expect(await env.auth.sessionFor(bearer, "https://other.test/mcp")).toBeUndefined()
+    expect(await env.auth.sessionFor(tokens.refresh_token ?? "")).toBeUndefined()
   })
 
   it("leaves them unset, with empty claims, when Microsoft sends no id token", async () => {

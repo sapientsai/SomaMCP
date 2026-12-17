@@ -384,6 +384,36 @@ const tokens = await auth.upstreamTokens(bearer, "https://notes.example.com/mcp"
 
 Without `resources`, `resource` is ignored and every token is for this server.
 
+**An MCP server that trusts a separate sign-in server** uses `createResourceServerProvider`. It sends clients to the sign-in server, and asks it about each token. It holds no signing key, so breaking into it doesn't let anyone make tokens for the others. On Workers, ask over a service binding, which no public URL reaches:
+
+```typescript
+// The sign-in server's Worker, where `auth` is the provider above.
+export class Tokens extends WorkerEntrypoint {
+  async check(token: string, resource: string) {
+    const session = await auth.sessionFor(token, resource)
+    if (!session || (await isSuspended(session.claims.sub))) return undefined
+    return { scopes: session.scopes, sub: String(session.claims.sub) }
+  }
+}
+
+// The notes server's Worker, with a service binding AUTH to that entrypoint.
+const server = createServer({
+  auth: createResourceServerProvider({
+    authorizationServer: "https://auth.example.com", // the sign-in server's baseUrl
+    baseUrl: "https://notes.example.com", // with the MCP path, one of its `resources`
+    verify: (token, resource) => env.AUTH.check(token, resource),
+  }),
+  name: "notes",
+  version: "1.0.0",
+})
+```
+
+- **What `verify` returns is `context.session`,** so return what the tools need, and `scopes` if any tool has `requiredScopes`. `undefined` is a 401.
+- **Pass `resource` on.** The sign-in server must refuse a token for any other server, which `sessionFor` and `upstreamTokens` do. As a second guard, a JWT whose `aud` doesn't name this server is refused before `verify` is asked.
+- **It runs on every MCP request,** so suspending an account or calling `revokeUser` takes effect on the next call. Give it a timeout.
+- **When `verify` throws, the client gets a 503,** and the error is logged. A 401 would make clients throw away tokens that are still good. Throw a `UserError` to send a 401 with your own message.
+- **Never put `check` on a public route.** It would tell anyone with a token what it opens.
+
 **The consent page** shows the app's registered name, the host the user returns to, the provider and the requested scopes. Anyone can register any name, so the page asks the user to approve only if they started from the return host, which is the verified part.
 
 The page is a confirmation for the user, not a guard against a hostile client. Whoever starts a sign-in holds its transaction id, so they can approve it themselves. What stops a stolen sign-in is the redirect-URI allow-list: the code only ever goes to a URI on it. Keep `allowedRedirectUriPatterns` to hosts you trust, such as `https://claude.ai/*` and loopback.
@@ -906,13 +936,13 @@ somamcp 2.0 drops FastMCP. If you need FastMCP, stay on somamcp `^1.5`, which ha
 
 **OAuth server** (`somamcp/node`)
 
-- `createAzureProvider`, `createOAuthProxyProvider`
+- `createAzureProvider`, `createOAuthProxyProvider`, `createResourceServerProvider`
 - Stores: `createDiskStore`, `createMemoryStore`, `createEncryptedStore`
-- Types: `AzureProviderConfig`, `AzureSession`, `OAuthAuthProvider` (adds `upstreamTokens(bearer, resource?)`, `revokeUser(subject)` and `close()`), `OAuthSession`, `OAuthProxyConfig`, `UpstreamConfig`, `Lifetimes`, `ClaimsPolicy`, `OAuthError`, `TokenStore`, `DiskStoreOptions`, `UpstreamTokens`
+- Types: `AzureProviderConfig`, `AzureSession`, `OAuthAuthProvider` (adds `sessionFor(bearer, resource?)`, `upstreamTokens(bearer, resource?)`, `pausedSignIn(request, transactionId)`, `revokeUser(subject)` and `close()`), `OAuthSession`, `OAuthProxyConfig`, `ResourceServerConfig`, `AcceptSignIn`, `SignInContext`, `AfterSignIn`, `SignInStep`, `UpstreamConfig`, `Lifetimes`, `ClaimsPolicy`, `OAuthError`, `TokenStore`, `DiskStoreOptions`, `UpstreamTokens`
 
 **OAuth server** (`somamcp/oauth`)
 
-- `createAzureProvider`, `createOAuthProxyProvider`, `createMemoryStore`
+- `createAzureProvider`, `createOAuthProxyProvider`, `createResourceServerProvider`, `createMemoryStore`
 - Types: as `somamcp/node`'s, with `store` (`tokenStorage`), `jwtSigningKey` and `encryptionKey` required, `TokenStore`'s `take` required, and without `DiskStoreOptions`
 
 **OAuth store on Workers** (`somamcp/cloudflare`)

@@ -87,5 +87,7 @@ export type { Lifetimes } from "./server.js"
 export type { AfterSignIn, SignInStep } from "./steps.js"
 export { createMemoryStore } from "./stores/memory.js"
 /** What `somamcp/oauth` keeps its records in: `take` is required, and must be atomic. */
+export type { ResourceServerConfig } from "./resourceServer.js"
+export { createResourceServerProvider } from "./resourceServer.js"
 export type { AtomicTokenStore, AtomicTokenStore as TokenStore } from "./stores/types.js"
 export type { UpstreamConfig } from "./upstream.js"
