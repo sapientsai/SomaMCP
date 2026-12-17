@@ -770,6 +770,19 @@ describe("who signed in", () => {
       expect(rule.mock.lastCall?.[1]).toMatchObject({ resource: BASE, tokens: { accessToken: "access-1" } })
     })
 
+    it("lets no one in when acceptSignIn fails", async () => {
+      const env = setup({
+        acceptSignIn: () => Promise.reject(new Error("registry.internal is down")),
+        logger: quiet,
+        scopes: ["openid"],
+        tenantId: TENANT,
+      })
+      withIdToken(env, person(TENANT))
+      const { back } = await signIn(env)
+      expect(back.searchParams.get("error")).toBe("server_error")
+      expect(back.searchParams.has("code")).toBe(false)
+    })
+
     it("waits for a promise from acceptSignIn, and keeps the tenant check ahead of it", async () => {
       const rule = vi.fn(async () => Promise.resolve("Not on the pilot list."))
       const outcome = async (claims: Record<string, unknown>) => {

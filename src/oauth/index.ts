@@ -84,6 +84,7 @@ export type { OAuthError } from "./errors.js"
 export type { AzureSession, OAuthAuthProvider, OAuthSession } from "./provider.js"
 export type { UpstreamTokens } from "./records.js"
 export type { Lifetimes } from "./server.js"
+export type { AfterSignIn, SignInStep } from "./steps.js"
 export { createMemoryStore } from "./stores/memory.js"
 /** What `somamcp/oauth` keeps its records in: `take` is required, and must be atomic. */
 export type { AtomicTokenStore, AtomicTokenStore as TokenStore } from "./stores/types.js"

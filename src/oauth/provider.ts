@@ -9,6 +9,7 @@ import { idTokenClaims } from "./claims.js"
 import { createOAuthRoutes, mcpChallenge, mcpScopeChallenge } from "./http.js"
 import type { UpstreamTokens } from "./records.js"
 import { createAuthorizationServer, type OAuthProxyConfig, type Platform } from "./server.js"
+import type { SignInStep } from "./steps.js"
 import type { TokenStore } from "./stores/types.js"
 
 /** What tools see as `context.session`: the upstream provider's tokens, and who signed in. */
@@ -33,6 +34,16 @@ export type AzureSession = OAuthSession & { oid?: string; tid?: string; upn?: st
 export type OAuthAuthProvider<S extends OAuthSession = OAuthSession> = AuthProvider<S> & {
   /** Stop the server's timers, and close the store if the server made it. */
   close: () => void
+  /**
+   * The sign-in `afterSignIn` paused, for a route of yours that does the step: give it the request and
+   * the sign-in's `transactionId`, which the step's own OAuth request carries as `state`. It is
+   * `undefined` when the sign-in has expired or finished, or the request comes from a browser other
+   * than the one that started it, so refuse the step then. The route must be on `baseUrl`'s host, and
+   * reached by a link, a redirect or a form on that host: the cookie isn't sent with a form posted
+   * from another site.
+   */
+  // eslint-disable-next-line functype/prefer-option -- consumer-facing method; see the note in types/core.ts on why public types stay plain
+  pausedSignIn: (request: Request, transactionId: string) => Promise<SignInStep | undefined>
   /**
    * End every sign-in `subject` holds now: their access tokens stop working at once, their next
    * refresh gets `invalid_grant`, and they can sign in again. `subject` is the id token's
@@ -91,6 +102,8 @@ const buildProvider = <S extends OAuthSession>(
       ),
     challenge: mcpChallenge(server.issuer, config.logger ?? console),
     close: server.close,
+    pausedSignIn: async (request, transactionId) =>
+      (await server.pausedSignIn(transactionId, request.headers.get("cookie") ?? "")).orUndefined(),
     revokeUser: server.revokeUser,
     routes: (endpoint) => {
       mounted.set(Option(endpoint))

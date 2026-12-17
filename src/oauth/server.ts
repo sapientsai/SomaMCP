@@ -11,6 +11,7 @@ import { createGrants } from "./grants.js"
 import { createJwtSigner } from "./jwt.js"
 import { createRecords } from "./records.js"
 import { canonicalResource, createResources } from "./resources.js"
+import { type AfterSignIn, createNextStep } from "./steps.js"
 import { isEncryptedStore } from "./stores/sealed.js"
 import type { TokenStore } from "./stores/types.js"
 import { createUpstream, type UpstreamConfig } from "./upstream.js"
@@ -36,7 +37,7 @@ export type Lifetimes = {
   unclaimedClient?: number
   /** For upstream refresh tokens that came without a lifetime. Defaults to 30 days. */
   refreshToken?: number
-  /** How long a sign-in may take, from /oauth/authorize to the callback. Defaults to 10 minutes. */
+  /** How long a sign-in may take, from /oauth/authorize to the callback, `afterSignIn`'s steps included. Defaults to 10 minutes. */
   transaction?: number
 }
 
@@ -47,11 +48,24 @@ export type Lifetimes = {
  *   refresh, so a rule tightened later ends sessions it now refuses. A session signed in
  *   without an id token (before `openid` was added) has nothing to check, and keeps refreshing.
  *   It may return a promise, to ask an account registry. Its second argument says what the sign-in
- *   is for: `clientId`, `resource` (the MCP server, when `resources` is set) and the provider's
+ *   is for: `clientId`, `resource` (the MCP server, one of `resources`, or `baseUrl` when that is unset) and the provider's
  *   `tokens`. If it throws or rejects, nothing is issued and the error is logged: the client gets
- *   `server_error`, and a refresh can be tried again. Give it a timeout of its own, because a
- *   sign-in or refresh waits for it. A refresh answered again within `refreshRetryWindow` doesn't
+ *   `server_error`, and a refresh can be tried again. Give it a timeout of its own: a
+ *   sign-in or refresh waits for it, and a refresh that never finishes loses the session. A refresh answered again within `refreshRetryWindow` doesn't
  *   run it, and neither does an MCP call: to end an account's sessions at once, call `revokeUser` too.
+ * - `afterSignIn` — a step between the sign-in and the client's code, such as connecting another
+ *   account. It runs once `acceptSignIn` lets the account in, and gets who signed in and what for
+ *   (`SignInStep`). A `Response` pauses the sign-in and is what the user sees, such as a redirect to
+ *   a vendor's sign-in; `undefined` issues the code. When the step is done, send the browser to
+ *   `resumeUrl`: `acceptSignIn` and `afterSignIn` run again there, so decide by what is on record,
+ *   such as whether the account is connected, and return `undefined` once nothing is left to ask.
+ *   In the route the step comes back to, call the provider's `pausedSignIn` to learn whose sign-in
+ *   it is. The whole sign-in must finish within `lifetimes.transaction`, and in the browser that
+ *   started it: with this set, the server ties the two with a cookie. If it throws or rejects, the
+ *   sign-in ends with `server_error` and the error is logged. It doesn't run on a refresh. With
+ *   `openid` in `scopes`, a sign-in that comes back without an id token is refused first. A page you
+ *   return is served as it is, so set its own security headers. A custom `store` needs `take`, or
+ *   resuming several times at once can issue several codes.
  * - `allowedRedirectUriPatterns` — the redirect URIs a client may register, as
  *   `http(s)://host[:port][/path]`. The scheme and host match literally; `*` (any run) and `?`
  *   (one character) match only in the path and query, and a pattern with no path allows any path
@@ -107,6 +121,7 @@ export type Lifetimes = {
  */
 export type OAuthProxyConfig = {
   acceptSignIn?: AcceptSignIn
+  afterSignIn?: AfterSignIn
   allowedRedirectUriPatterns?: ReadonlyArray<string>
   allowPlainPkce?: boolean
   authorizationResponseIss?: boolean
@@ -329,6 +344,7 @@ export const createAuthorizationServer = (
     logger,
   )
   const acceptSignIn = Option(config.acceptSignIn).map((accept) => createSignInCheck(accept, logger))
+  const afterSignIn = Option(config.afterSignIn).map((after) => createNextStep(after, logger))
   const upstream = createUpstream(config.upstream, {
     defaultAccessTokenLifetime: lifetimes.accessToken,
     fetch: config.fetch ?? ((url, init) => fetch(url, init)),
@@ -341,6 +357,7 @@ export const createAuthorizationServer = (
   const authorization = createAuthorization(
     {
       acceptSignIn,
+      afterSignIn,
       allowPlainPkce,
       authorizationCodeLifetime: lifetimes.authorizationCode,
       callbackUrl: endpoint("/oauth/callback"),
@@ -348,6 +365,7 @@ export const createAuthorizationServer = (
       consentRequired: config.consentRequired ?? true,
       issuer: config.baseUrl,
       providerName: config.upstream.name,
+      resumeUrl: endpoint("/oauth/resume"),
       scopes: config.scopes,
       sendIssuer,
       transactionLifetime: lifetimes.transaction,
@@ -411,12 +429,15 @@ export const createAuthorizationServer = (
       ownStore.forEach((s) => s.close?.())
     },
     decide: authorization.decide,
+    hasSteps: afterSignIn.isSome(),
     issuer: config.baseUrl,
     metadata,
+    pausedSignIn: authorization.pausedSignIn,
     providerName: config.upstream.name,
     register: clients.register,
     refuseRegistration: Option(config.refuseRegistration),
     resolve: grants.resolve,
+    resume: authorization.resume,
     revokeUser: grants.revokeUser,
     scopes: config.scopes,
     token: grants.token,

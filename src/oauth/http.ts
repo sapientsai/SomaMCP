@@ -91,6 +91,13 @@ export const mcpScopeChallenge =
     })
   }
 
+/** A caller's response, copied because `Response.redirect`'s headers can't be changed, and never cached. */
+const uncached = (given: Response): Response => {
+  const response = new Response(given.body, given)
+  response.headers.set("Cache-Control", "no-store")
+  return response
+}
+
 const tooLarge = (): Response =>
   json(
     {
@@ -179,10 +186,15 @@ export const createOAuthRoutes = (
           wire.status,
         )
       },
-      (next) =>
-        next._tag === "Redirect"
-          ? new Response(null, { headers: { "Cache-Control": "no-store", Location: next.location }, status: 302 })
-          : html(consentPage(next.screen, host), 200),
+      (next) => {
+        if (next._tag === "Respond") return uncached(next.response)
+        const response =
+          next._tag === "Redirect"
+            ? new Response(null, { headers: { "Cache-Control": "no-store", Location: next.location }, status: 302 })
+            : html(consentPage(next.screen, host), 200)
+        next.cookie.forEach((cookie) => response.headers.append("Set-Cookie", cookie))
+        return response
+      },
     )
 
   const withBody = async (c: Context, handle: (body: string) => Promise<Response>): Promise<Response> =>
@@ -205,7 +217,22 @@ export const createOAuthRoutes = (
       )
     }
 
+    /** Only with `afterSignIn`: nothing else pauses a sign-in. */
+    const resume: ReadonlyArray<AuthRoute> = server.hasSteps
+      ? [
+          {
+            handler: (c) =>
+              guarded("resuming a sign-in", async () =>
+                browser(c, await server.resume(new URL(c.req.url), c.req.header("cookie") ?? "")),
+              ),
+            method: "GET",
+            path: "/oauth/resume",
+          },
+        ]
+      : []
+
     return [
+      ...resume,
       { handler: () => json(server.metadata(), 200), method: "GET", path: "/.well-known/oauth-authorization-server" },
       { handler: protectedResource, method: "GET", path: PROTECTED_RESOURCE },
       { handler: protectedResource, method: "GET", path: `${PROTECTED_RESOURCE}/*` },
@@ -261,7 +288,9 @@ export const createOAuthRoutes = (
       },
       {
         handler: (c) =>
-          guarded("the provider callback", async () => browser(c, await server.callback(new URL(c.req.url)))),
+          guarded("the provider callback", async () =>
+            browser(c, await server.callback(new URL(c.req.url), c.req.header("cookie"))),
+          ),
         method: "GET",
         path: "/oauth/callback",
       },

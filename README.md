@@ -289,11 +289,47 @@ acceptSignIn: async (claims, { resource }) => {
 },
 ```
 
-A check that throws or rejects lets no one in, and signs no one out. Nothing is issued, the server logs the error, and the client gets `server_error` with no detail. The refresh token still works, so the client can try again once the registry answers. Return a reason only for an account you mean to refuse: on a refresh, it ends the session. Give the call a timeout, because the sign-in waits for it.
+A check that throws or rejects lets no one in, and signs no one out. Nothing is issued, the server logs the error, and the client gets `server_error` with no detail. The refresh token still works, so the client can try again once the registry answers. Return a reason only for an account you mean to refuse: on a refresh, it ends the session. Give the call a timeout, as above: a sign-in or refresh waits for it, and a refresh whose check never finishes loses the session.
 
 The check doesn't run on MCP calls, or when a client sends a used refresh token again within `refreshRetryWindow` (60 seconds) and gets the same answer. So an account you suspend keeps working until its access token expires, an hour by default, unless you call `revokeUser` too, which stops it at once.
 
 The tenant check and `acceptSignIn` run again on every refresh, on the newest id token. A rule tightened later, or a `tenantId` changed to a GUID, ends the sessions it now refuses: their next refresh gets `invalid_grant`, which makes the client sign in again. Access tokens already issued work until they expire, an hour by default. A session signed in without an id token, because `openid` was added later, has nothing to check. Its refreshes ask Microsoft only for what the sign-in granted, so no id token ever comes (unless `widenScopesOnRefresh` widens it for some other new scope, which brings one, and then the check runs and can end it), and it keeps refreshing, unchecked, for as long as it's in use. If those sessions must end, change `jwtSigningKey`, which signs everyone out.
+
+`afterSignIn(step)` adds a step between the sign-in and the client's code, such as connecting another account. It runs once the account is let in. Return a `Response` to pause the sign-in and show it to the user, or `undefined` to let them through:
+
+```typescript
+const auth = createOAuthProxyProvider({
+  scopes: ["openid"], // so claims.sub says who signed in
+  // The vendor sends the user back to /connect/callback, with the same state.
+  afterSignIn: async ({ claims, transactionId }) =>
+    (await connections.has(String(claims.sub)))
+      ? undefined
+      : Response.redirect(vendorSignInUrl({ state: transactionId })),
+  // ...
+})
+
+server.addRoute({
+  handler: async (c) => {
+    // Whose sign-in this is. undefined when it expired, or this is another browser.
+    const step = await auth.pausedSignIn(c.req.raw, c.req.query("state") ?? "")
+    if (!step) return c.text("Start again from your app.", 400)
+    await connections.save(String(step.claims.sub), await redeemVendorCode(c.req.query("code")))
+    return c.redirect(step.resumeUrl)
+  },
+  method: "GET",
+  path: "/connect/callback",
+  protected: false,
+})
+```
+
+- **`step` says who and what for:** `claims`, `clientId`, `resource`, `tokens`, `transactionId` and `resumeUrl`.
+- **Keep `openid` in `scopes`.** With it, a sign-in that comes back without an id token is refused before the step. Without it, `claims` is `{}` for everyone, so `claims.sub` would put every user on the same vendor account.
+- **A page you return is served as it is,** from the sign-in server's own host. Set its security headers, such as `Content-Security-Policy` with `frame-ancestors 'none'`, yourself.
+- **`resumeUrl` asks again.** `acceptSignIn` and `afterSignIn` both run there, and the code is issued only when `afterSignIn` returns `undefined`. So decide by what you have on record, and opening the URL early skips nothing. To let someone decline the step, record that too.
+- **Always get the account from `pausedSignIn`,** never from the `state` alone. With `afterSignIn` set, the server ties each sign-in to the browser that started it, using a cookie. Otherwise someone could send you their half-finished sign-in, and have your vendor account connected to theirs. The route must be on `baseUrl`'s host, and the vendor must come back with a redirect, not a form post.
+- **The whole sign-in, steps included, must finish within `lifetimes.transaction`,** 10 minutes by default. After that the user starts again.
+- **A step that throws ends the sign-in** with `server_error`, and the server logs the error.
+- **It doesn't run on a refresh.** People already signed in see the step at their next sign-in, so a tool must still handle a missing connection.
 
 `provider.revokeUser(subject)` ends every sign-in a user holds now. Their access tokens stop working at once, so their next call gets the 401, and their next refresh gets `invalid_grant`. They can sign in again straight away; to keep them out, add `acceptSignIn` as well. `subject` is the id token claim `subjectClaim` names: `sub` by default, and `oid` on the Azure provider, which tools read as `context.session.oid`. A sign-in made without that claim, such as one without `openid`, can't be matched. Microsoft's own tokens stay valid until they expire, because this server only stops using them. somamcp ships no admin endpoint. The safest way to call it is an operator's script, built with the server's `tokenStorage` (a `createDiskStore` or your own shared store) and `encryptionKey`, because every instance reads the same store:
 
@@ -319,6 +355,7 @@ For another upstream provider, `createOAuthProxyProvider` takes its endpoints un
 - `GET /oauth/authorize`, which shows the consent page
 - `POST /oauth/consent`
 - `GET /oauth/callback`. Register `<baseUrl>/oauth/callback` as the app's redirect URI in Entra ID.
+- `GET /oauth/resume`, only with `afterSignIn`
 - `POST /oauth/token`
 
 An unauthenticated MCP request gets a 401 carrying `WWW-Authenticate: Bearer resource_metadata="…", error="invalid_token", error_description="…"`. The description is `Unauthorized: Authentication failed` when there's no valid token. When `authenticate` throws, the client sees the message only of a `UserError`; anything else is logged and the 401 says `Unauthorized: Authentication error`, because an internal message can name files or store keys.

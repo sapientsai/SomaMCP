@@ -4,8 +4,8 @@
 // stores, so a store it wrote reads here and the reverse, and a server moved off FastMCP
 // keeps every user signed in. test/node/oauth-compat.test.ts and
 // test/fixtures/fastmcp-4.22.10-oauth/xcheck.mjs hold it in place: change a field name or a
-// prefix here and they fail. `widen-declined:`, `revoked:` and `refreshed:` are somamcp's own;
-// FastMCP never wrote any of them.
+// prefix here and they fail. `widen-declined:`, `revoked:`, `refreshed:` and `paused:` are
+// somamcp's own; FastMCP never wrote any of them.
 
 import { Option } from "functype"
 import { z } from "zod"
@@ -17,6 +17,7 @@ const KEY = {
   client: "client:",
   code: "code:",
   grant: "mapping:",
+  paused: "paused:",
   pending: "transaction:",
   refreshed: "refreshed:",
   revoked: "revoked:",
@@ -66,6 +67,8 @@ const upstreamTokensSchema = z.object({
 
 /** An authorization request between `/oauth/authorize` and the upstream callback. */
 const pendingSchema = z.object({
+  /** The secret in the cookie of the browser that started it, when the server has `afterSignIn`. FastMCP never wrote one. */
+  browser: z.string().optional(),
   clientCallbackUrl: z.string(),
   clientCodeChallenge: z.string(),
   clientCodeChallengeMethod: z.string(),
@@ -98,6 +101,9 @@ const codeSchema = z.object({
   used: z.boolean().optional(),
 })
 
+/** A sign-in waiting on `afterSignIn`: the request, and the provider's tokens for who signed in. */
+const pausedSchema = z.object({ request: pendingSchema, tokens: upstreamTokensSchema })
+
 /** The marker under a redeemed code's key, so `redeem` can tell a replay from a typo. */
 const spentSchema = z.object({ expiresAt: date, used: z.literal(true) })
 
@@ -128,6 +134,7 @@ const grantSchema = z.object({
 export type RegisteredClient = z.infer<typeof clientSchema>
 export type UpstreamTokens = z.infer<typeof upstreamTokensSchema>
 export type PendingAuthorization = z.infer<typeof pendingSchema>
+export type PausedSignIn = z.infer<typeof pausedSchema>
 export type AuthorizationCode = z.infer<typeof codeSchema>
 export type TokenGrant = z.infer<typeof grantSchema>
 
@@ -181,6 +188,17 @@ export const createRecords = (store: TokenStore) => {
     /** For the callback: the request ends here, and a replayed callback finds nothing. */
     take: async (id: string): Promise<Option<PendingAuthorization>> =>
       decode(pendingSchema, await take(`${KEY.pending}${id}`)).filter((p) => !lapsed(p.expiresAt)),
+  }
+
+  /** Lapses when its request would have: a step gets what is left of the sign-in's time, however often it pauses. */
+  const paused = {
+    find: async (id: string): Promise<Option<PausedSignIn>> =>
+      decode(pausedSchema, await store.get(`${KEY.paused}${id}`)).filter((p) => !lapsed(p.request.expiresAt)),
+    save: (signIn: PausedSignIn): Promise<void> =>
+      store.save(`${KEY.paused}${signIn.request.id}`, signIn, secondsUntil(signIn.request.expiresAt)),
+    /** For resuming: one caller goes on, and a repeat finds nothing. */
+    take: async (id: string): Promise<Option<PausedSignIn>> =>
+      decode(pausedSchema, await take(`${KEY.paused}${id}`)).filter((p) => !lapsed(p.request.expiresAt)),
   }
 
   /** A code, or the marker a redeemed one leaves, if it hasn't lapsed. */
@@ -252,5 +270,5 @@ export const createRecords = (store: TokenStore) => {
     save: async (subject: string, at: Date): Promise<void> => store.save(await revokedKey(subject), at.toISOString()),
   }
 
-  return { clients, codes, declinedWidenings, grants, pending, refreshed, revocations, upstream }
+  return { clients, codes, declinedWidenings, grants, paused, pending, refreshed, revocations, upstream }
 }
