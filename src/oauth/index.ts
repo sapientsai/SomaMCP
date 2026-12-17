@@ -78,6 +78,7 @@ export const createAzureProvider = (config: AzureProviderConfig): OAuthAuthProvi
   return createAzure(config, portablePlatform)
 }
 
+export type { AcceptSignIn, SignInContext } from "./acceptance.js"
 export type { ClaimsPolicy } from "./claims.js"
 export type { OAuthError } from "./errors.js"
 export type { AzureSession, OAuthAuthProvider, OAuthSession } from "./provider.js"

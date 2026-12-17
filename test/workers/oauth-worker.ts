@@ -5,7 +5,12 @@ import type { ExecutionContext } from "hono"
 import { z } from "zod"
 
 import { createServer } from "../../src/index.js"
-import { createAzureProvider, createMemoryStore, createOAuthProxyProvider } from "../../src/oauth/index.js"
+import {
+  createAzureProvider,
+  createMemoryStore,
+  createOAuthProxyProvider,
+  type SignInContext,
+} from "../../src/oauth/index.js"
 
 /** The provider's token endpoint: a code gets the first tokens, a refresh the next ones. */
 const upstream = async (_url: string, init: RequestInit): Promise<Response> => {
@@ -67,6 +72,56 @@ const check = async (request: Request): Promise<Response> => {
   return Response.json({ upstream: tokens?.accessToken ?? null })
 }
 
+/**
+ * A sign-in server that asks an account registry. The provider's code and refresh token carry the
+ * account's name, which comes back as the id token's `sub`.
+ */
+const accounts = new Map<string, string>()
+const asked: Array<Pick<SignInContext, "clientId" | "resource"> & { accessToken: string; sub: unknown }> = []
+const unsigned = (claims: object): string => `${btoa("{}")}.${btoa(JSON.stringify(claims))}.x`.replace(/=/g, "")
+const registryAuth = createOAuthProxyProvider({
+  acceptSignIn: async ({ sub }, { clientId, resource, tokens }) => {
+    asked.push({ accessToken: tokens.accessToken, clientId, resource, sub })
+    await new Promise((done) => setTimeout(done, 5))
+    const status = accounts.get(String(sub))
+    if (status === "unreachable") throw new Error("The registry did not answer.")
+    return status === "active" ? undefined : "This account is not active."
+  },
+  allowedRedirectUriPatterns: ["https://claude.ai/*"],
+  baseUrl: "https://registry.test",
+  consentRequired: false,
+  encryptionKey: "an-encryption-key-of-32-characters!",
+  fetch: async (_url, init) => {
+    const body = new URLSearchParams(String(init.body))
+    const account = body.get("code") ?? body.get("refresh_token") ?? ""
+    return Response.json({
+      access_token: `upstream-${account}`,
+      id_token: unsigned({ sub: account }),
+      refresh_token: account,
+    })
+  },
+  jwtSigningKey: "a-signing-key-of-at-least-32-characters",
+  logger: { error: () => {}, warn: () => {} },
+  resources: ["https://a.test/mcp", "https://b.test/mcp"],
+  scopes: ["openid"],
+  store: createMemoryStore(),
+  upstream: {
+    authorizationEndpoint: "https://login.example/authorize",
+    clientId: "upstream-client",
+    clientSecret: "upstream-secret",
+    name: "Example",
+    tokenEndpoint: "https://login.example/token",
+  },
+})
+const registry = createServer({ auth: registryAuth, enableDashboard: false, name: "registry-worker", version: "1.0.0" })
+
+/** Sets an account's status when the request names one, and answers with what `acceptSignIn` was asked. */
+const manage = (request: Request): Response => {
+  const params = new URL(request.url).searchParams
+  if (params.has("account")) accounts.set(params.get("account") ?? "", params.get("status") ?? "")
+  return Response.json(asked)
+}
+
 // Built here too, so its construction meets the same module-scope rules; host azure.test serves it.
 const azure = createServer({
   auth: createAzureProvider({
@@ -98,6 +153,8 @@ export default {
   fetch: (request: Request, env: object, ctx: ExecutionContext) => {
     const { host } = new URL(request.url)
     if (host === "check.test") return check(request)
+    if (host === "accounts.test") return manage(request)
+    if (host === "registry.test") return registry.fetch(request, env, ctx)
     if (host === "gateway.test") return gateway.fetch(request, env, ctx)
     return (host === "azure.test" ? azure : server).fetch(request, env, ctx)
   },

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import type { SignInContext } from "../../../src/oauth/acceptance.js"
 import { readClaims } from "../../../src/oauth/jwt.js"
 import { secondsUntil } from "../../../src/oauth/records.js"
 import { createMemoryStore } from "../../../src/oauth/stores/memory.js"
@@ -7,6 +8,7 @@ import type { TokenStore } from "../../../src/oauth/stores/types.js"
 import {
   authorize,
   AUTHORIZE,
+  CALLBACK,
   consentOf,
   createFakeProvider,
   createTestServer,
@@ -1070,6 +1072,158 @@ describe("acceptSignIn on a refresh", () => {
     env.provider.queue(json({ error: "temporarily_unavailable" }, 503))
     expect((await refreshWith(env.server, client_id, tokens.refresh_token ?? "")).isLeft()).toBe(true)
     expect((await refreshWith(env.server, client_id, tokens.refresh_token ?? "")).isRight()).toBe(true)
+  })
+
+  it("waits for a promise, and ends the session when it resolves to a reason", async () => {
+    const suspended = new Set<unknown>()
+    const env = setup({
+      acceptSignIn: async (claims) => {
+        await new Promise((done) => setTimeout(done, 5))
+        return suspended.has(claims.email) ? "Suspended." : undefined
+      },
+    })
+    const { client_id } = await register(env.server)
+    env.provider.queue(json({ access_token: "a", id_token: idToken({ email: "ok@example.com" }), refresh_token: "r" }))
+    const first = await issueTokens(env.server, client_id)
+    const second = right(await refreshWith(env.server, client_id, first.refresh_token ?? ""))
+    suspended.add("ok@example.com")
+    expect(wire(await refreshWith(env.server, client_id, second.refresh_token ?? ""))).toEqual({
+      code: "invalid_grant",
+      description: "Suspended.",
+      status: 400,
+    })
+    suspended.clear()
+    expect((await refreshWith(env.server, client_id, second.refresh_token ?? "")).isLeft()).toBe(true)
+  })
+
+  it("is told the client, the resource and the new tokens, the same resource as at sign-in", async () => {
+    const accept = vi.fn((_claims: unknown, _context: SignInContext) => undefined)
+    const env = setup({ acceptSignIn: accept, consentRequired: false, resources: ["https://Notes.test/mcp/"] })
+    const { client_id } = await register(env.server)
+    const pkce = pkcePair()
+    const upstreamUrl = redirectOf(
+      right(
+        await env.server.authorize(
+          {
+            client_id,
+            code_challenge: pkce.challenge,
+            code_challenge_method: "S256",
+            redirect_uri: CALLBACK,
+            response_type: "code",
+          },
+          ["https://notes.test/mcp"],
+        ),
+      ),
+    )
+    env.provider.queue(json({ access_token: "a", id_token: idToken({ sub: "u" }), refresh_token: "r" }))
+    const back = redirectOf(right(await env.server.callback(providerCallback(upstreamUrl))))
+    const first = right(
+      await env.server.token({
+        clientId: client_id,
+        code: back.searchParams.get("code") ?? "",
+        codeVerifier: pkce.verifier,
+        grantType: "authorization_code",
+      }),
+    )
+    env.provider.queue(json({ access_token: "b", refresh_token: "s" }))
+    right(await refreshWith(env.server, client_id, first.refresh_token ?? ""))
+    expect(
+      accept.mock.calls.map(([, { clientId, resource, tokens }]) => [clientId, resource, tokens.accessToken]),
+    ).toEqual([
+      [client_id, "https://Notes.test/mcp/", "a"],
+      [client_id, "https://Notes.test/mcp/", "b"],
+    ])
+  })
+
+  describe("when the check itself fails", () => {
+    /** Signed in, with a check that fails while `down.now` is true. */
+    const withFlakyCheck = async (overrides: Parameters<typeof createTestServer>[1] = {}) => {
+      const down = { now: false }
+      const error = vi.fn()
+      const env = setup({
+        acceptSignIn: () => (down.now ? Promise.reject(new Error("registry.internal is down")) : undefined),
+        logger: { error, warn: () => {} },
+        ...overrides,
+      })
+      const { client_id } = await register(env.server)
+      env.provider.queue(
+        json({ access_token: "a", id_token: idToken({ sub: "u-1" }), refresh_token: "r-1", scope: "User.Read" }),
+      )
+      const tokens = await issueTokens(env.server, client_id)
+      down.now = true
+      return { ...env, clientId: client_id, down, error, tokens }
+    }
+
+    it("issues nothing and answers server_error, so the client keeps its token and only the log says why", async () => {
+      const env = await withFlakyCheck()
+      const grantsBefore = env.saves.filter(({ key }) => key.startsWith("mapping:")).length
+      const failed = await refreshWith(env.server, env.clientId, env.tokens.refresh_token ?? "")
+      expect(wire(failed)).toEqual({
+        code: "server_error",
+        description: "The server could not check this account. Try again.",
+        status: 503,
+      })
+      expect(env.error).toHaveBeenCalledWith(expect.stringContaining("acceptSignIn failed"), expect.any(Error))
+      // One more save: the used token put back. An issued pair would be two, and an answer kept for a retry.
+      expect(env.saves.filter(({ key }) => key.startsWith("mapping:")).length).toBe(grantsBefore + 1)
+      expect(env.saves.filter(({ key }) => key.startsWith("refreshed:"))).toEqual([])
+    })
+
+    it("lets the same token refresh once the check works, with the provider's newest refresh token", async () => {
+      const env = await withFlakyCheck()
+      env.provider.queue(json({ access_token: "b", refresh_token: "r-2" }))
+      expect((await refreshWith(env.server, env.clientId, env.tokens.refresh_token ?? "")).isLeft()).toBe(true)
+      env.down.now = false
+      env.provider.queue(json({ access_token: "c", refresh_token: "r-3" }))
+      const retried = right(await refreshWith(env.server, env.clientId, env.tokens.refresh_token ?? ""))
+      const sent = env.provider.requests.map(({ body }) => body.get("refresh_token")).filter((t) => t !== null)
+      expect(sent).toEqual(["r-1", "r-2"])
+      expect((await env.server.resolve(retried.access_token)).orUndefined()?.accessToken).toBe("c")
+    })
+
+    it("shows sessions nothing the provider sent with the unchecked refresh", async () => {
+      const env = await withFlakyCheck()
+      env.provider.queue(
+        json({
+          access_token: "b",
+          id_token: idToken({ sub: "u-2" }),
+          refresh_token: "r-2",
+          scope: "User.Read Mail.Read",
+        }),
+      )
+      const before = (await env.server.resolve(env.tokens.access_token)).orUndefined()
+      expect((await refreshWith(env.server, env.clientId, env.tokens.refresh_token ?? "")).isLeft()).toBe(true)
+      expect(before?.accessToken).toBe("a")
+      expect((await env.server.resolve(env.tokens.access_token)).orUndefined()).toEqual({
+        ...before,
+        refreshToken: "r-2",
+      })
+    })
+
+    it("doesn't outlive a revocation: the token it put back is refused", async () => {
+      const env = await withFlakyCheck()
+      expect((await refreshWith(env.server, env.clientId, env.tokens.refresh_token ?? "")).isLeft()).toBe(true)
+      await env.server.revokeUser("u-1")
+      env.down.now = false
+      expect(wire(await refreshWith(env.server, env.clientId, env.tokens.refresh_token ?? "")).code).toBe(
+        "invalid_grant",
+      )
+    })
+  })
+
+  it("doesn't run for a used token answered again, but a revocation still stops that", async () => {
+    const accept = vi.fn(() => undefined)
+    const env = setup({ acceptSignIn: accept })
+    const { client_id } = await register(env.server)
+    env.provider.queue(json({ access_token: "a", id_token: idToken({ sub: "u-1" }), refresh_token: "r" }))
+    const tokens = await issueTokens(env.server, client_id)
+    const answer = right(await refreshWith(env.server, client_id, tokens.refresh_token ?? ""))
+    const calls = accept.mock.calls.length
+    expect(calls).toBe(2)
+    expect(right(await refreshWith(env.server, client_id, tokens.refresh_token ?? ""))).toEqual(answer)
+    expect(accept).toHaveBeenCalledTimes(calls)
+    await env.server.revokeUser("u-1")
+    expect((await refreshWith(env.server, client_id, tokens.refresh_token ?? "")).isLeft()).toBe(true)
   })
 })
 

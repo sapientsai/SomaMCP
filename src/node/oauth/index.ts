@@ -1,3 +1,4 @@
+export type { AcceptSignIn, SignInContext } from "../../oauth/acceptance.js"
 export type { ClaimsPolicy } from "../../oauth/claims.js"
 export type { OAuthError } from "../../oauth/errors.js"
 export type { AzureProviderConfig, AzureSession, OAuthAuthProvider, OAuthSession } from "../../oauth/provider.js"

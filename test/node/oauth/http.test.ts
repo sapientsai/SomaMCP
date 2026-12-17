@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { z } from "zod"
 
 import { type AzureSession, createAzureProvider, createMemoryStore, createServer } from "../../../src/node/index.js"
+import type { SignInContext } from "../../../src/oauth/acceptance.js"
 import { mcpChallenge } from "../../../src/oauth/http.js"
 import type { OAuthAuthProvider } from "../../../src/oauth/provider.js"
 import { UserError } from "../../../src/types/core.js"
@@ -751,7 +752,7 @@ describe("who signed in", () => {
 
   describe("with tenantId set to a tenant's id", () => {
     it("runs acceptSignIn after the tenant check, and only for accounts in the tenant", async () => {
-      const rule = vi.fn((claims: Readonly<Record<string, unknown>>) =>
+      const rule = vi.fn((claims: Readonly<Record<string, unknown>>, _context: SignInContext) =>
         claims.preferred_username === "avery@contoso.example" ? undefined : "Not on the pilot list.",
       )
       const outcome = async (claims: Record<string, unknown>) => {
@@ -766,6 +767,19 @@ describe("who signed in", () => {
         "Not on the pilot list.",
       )
       expect(await outcome(person(TENANT))).toBe("code: true")
+      expect(rule.mock.lastCall?.[1]).toMatchObject({ resource: BASE, tokens: { accessToken: "access-1" } })
+    })
+
+    it("waits for a promise from acceptSignIn, and keeps the tenant check ahead of it", async () => {
+      const rule = vi.fn(async () => Promise.resolve("Not on the pilot list."))
+      const outcome = async (claims: Record<string, unknown>) => {
+        const env = setup({ acceptSignIn: rule, scopes: ["openid"], tenantId: TENANT })
+        withIdToken(env, claims)
+        return (await signIn(env)).back.searchParams.get("error_description")
+      }
+      expect(await outcome(person(OTHER))).toBe("This account belongs to another organization.")
+      expect(rule).not.toHaveBeenCalled()
+      expect(await outcome(person(TENANT))).toBe("Not on the pilot list.")
     })
 
     it("checks the tenant again on every refresh, and ends a session that now names another", async () => {

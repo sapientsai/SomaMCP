@@ -26,6 +26,8 @@ export type OAuthError =
   | { readonly _tag: "ProviderUnavailable"; readonly reason: string }
   /** On a refresh, `acceptSignIn` now refuses the account. The session ends; the client must sign in again. */
   | { readonly _tag: "SignInRefused"; readonly reason: string }
+  /** `acceptSignIn` itself failed, which says nothing about the account. Nothing is issued; a refresh can be retried. */
+  | { readonly _tag: "SignInUnchecked" }
 
 export const OAuthError = {
   invalidGrant: (reason: string): OAuthError => ({ _tag: "InvalidGrant", reason }),
@@ -40,6 +42,7 @@ export const OAuthError = {
   providerUnavailable: (reason: string): OAuthError => ({ _tag: "ProviderUnavailable", reason }),
   redirectUriNotAllowed: (uri: string): OAuthError => ({ _tag: "RedirectUriNotAllowed", uri }),
   signInRefused: (reason: string): OAuthError => ({ _tag: "SignInRefused", reason }),
+  signInUnchecked: (): OAuthError => ({ _tag: "SignInUnchecked" }),
   unknownClient: (clientId: string): OAuthError => ({ _tag: "UnknownClient", clientId }),
   unsupportedGrantType: (grantType: string): OAuthError => ({ _tag: "UnsupportedGrantType", grantType }),
   unsupportedResponseType: (responseType: string): OAuthError => ({
@@ -86,6 +89,9 @@ export const toWireError = (error: OAuthError): WireError => {
     // invalid_grant is what makes a client drop its refresh token and sign in again.
     case "SignInRefused":
       return wire("invalid_grant", error.reason)
+    // Never invalid_grant: the session is kept, and a client that drops its token would lose it.
+    case "SignInUnchecked":
+      return wire("server_error", "The server could not check this account. Try again.", 503)
   }
 }
 
