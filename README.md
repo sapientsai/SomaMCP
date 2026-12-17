@@ -299,6 +299,7 @@ The tenant check and `acceptSignIn` run again on every refresh, on the newest id
 
 ```typescript
 const auth = createOAuthProxyProvider({
+  scopes: ["openid"], // so claims.sub says who signed in
   // The vendor sends the user back to /connect/callback, with the same state.
   afterSignIn: async ({ claims, transactionId }) =>
     (await connections.has(String(claims.sub)))
@@ -322,6 +323,8 @@ server.addRoute({
 ```
 
 - **`step` says who and what for:** `claims`, `clientId`, `resource`, `tokens`, `transactionId` and `resumeUrl`.
+- **Keep `openid` in `scopes`.** With it, a sign-in that comes back without an id token is refused before the step. Without it, `claims` is `{}` for everyone, so `claims.sub` would put every user on the same vendor account.
+- **A page you return is served as it is,** from the sign-in server's own host. Set its security headers, such as `Content-Security-Policy` with `frame-ancestors 'none'`, yourself.
 - **`resumeUrl` asks again.** `acceptSignIn` and `afterSignIn` both run there, and the code is issued only when `afterSignIn` returns `undefined`. So decide by what you have on record, and opening the URL early skips nothing. To let someone decline the step, record that too.
 - **Always get the account from `pausedSignIn`,** never from the `state` alone. With `afterSignIn` set, the server ties each sign-in to the browser that started it, using a cookie. Otherwise someone could send you their half-finished sign-in, and have your vendor account connected to theirs. The route must be on `baseUrl`'s host, and the vendor must come back with a redirect, not a form post.
 - **The whole sign-in, steps included, must finish within `lifetimes.transaction`,** 10 minutes by default. After that the user starts again.

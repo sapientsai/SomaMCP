@@ -63,7 +63,10 @@ export type Lifetimes = {
  *   In the route the step comes back to, call the provider's `pausedSignIn` to learn whose sign-in
  *   it is. The whole sign-in must finish within `lifetimes.transaction`, and in the browser that
  *   started it: with this set, the server ties the two with a cookie. If it throws or rejects, the
- *   sign-in ends with `server_error` and the error is logged. It doesn't run on a refresh.
+ *   sign-in ends with `server_error` and the error is logged. It doesn't run on a refresh. With
+ *   `openid` in `scopes`, a sign-in that comes back without an id token is refused first. A page you
+ *   return is served as it is, so set its own security headers. A custom `store` needs `take`, or
+ *   resuming several times at once can issue several codes.
  * - `allowedRedirectUriPatterns` — the redirect URIs a client may register, as
  *   `http(s)://host[:port][/path]`. The scheme and host match literally; `*` (any run) and `?`
  *   (one character) match only in the path and query, and a pattern with no path allows any path

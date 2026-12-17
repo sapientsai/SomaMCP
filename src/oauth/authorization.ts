@@ -278,32 +278,34 @@ export const createAuthorization = (
   }
 
   /**
-   * Why `acceptSignIn` refuses who signed in, if it does, or that it failed. When the server's own
-   * scopes include `openid` the request always carries it (scopes.ts), so an id token is required:
-   * a sign-in that still comes back without one is refused rather than let through unchecked.
+   * Why a sign-in is refused, if it is, or that `acceptSignIn` failed. When the server's own scopes
+   * include `openid` the request always carries it (scopes.ts), so `acceptSignIn` and `afterSignIn`
+   * require an id token: a sign-in that still comes back without one is refused, rather than let
+   * through unchecked or handed to a step that can't tell whose it is.
    */
   const refusal = (
     request: PendingAuthorization,
     tokens: UpstreamTokens,
-  ): Promise<Either<OAuthError, Option<string>>> =>
-    settings.acceptSignIn.fold(
-      () => Promise.resolve(Right<OAuthError, Option<string>>(Option.none())),
-      (check) =>
-        Option(tokens.idToken)
-          .filter((idToken) => idToken !== "")
-          .fold(
-            () =>
-              Promise.resolve(
-                Right<OAuthError, Option<string>>(
-                  settings.scopes.includes("openid")
-                    ? Option("The provider sent no id token, so the account could not be checked.")
-                    : Option.none(),
-                ),
-              ),
-            (idToken) =>
+  ): Promise<Either<OAuthError, Option<string>>> => {
+    const answer = (reason: Option<string>) => Promise.resolve(Right<OAuthError, Option<string>>(reason))
+    const asks = settings.acceptSignIn.isSome() || settings.afterSignIn.isSome()
+    return Option(tokens.idToken)
+      .filter((idToken) => idToken !== "")
+      .fold(
+        () =>
+          answer(
+            asks && settings.scopes.includes("openid")
+              ? Option("The provider sent no id token, so the account could not be checked.")
+              : Option.none(),
+          ),
+        (idToken) =>
+          settings.acceptSignIn.fold(
+            () => answer(Option.none()),
+            (check) =>
               check(idToken, { clientId: request.clientId, resource: request.resource ?? settings.issuer, tokens }),
           ),
-    )
+      )
+  }
 
   const backToClient = (request: PendingAuthorization, error: OAuthError): BrowserStep =>
     errorToClient(request.clientCallbackUrl, request.state, error)
