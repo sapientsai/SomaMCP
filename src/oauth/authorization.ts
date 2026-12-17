@@ -9,7 +9,7 @@
 import type { Either } from "functype"
 import { Left, Option, Right } from "functype"
 
-import { idTokenClaims } from "./claims.js"
+import type { SignInCheck } from "./acceptance.js"
 import type { ClientRegistry } from "./clients.js"
 import { OAuthError as Errors, type OAuthError, toWireError } from "./errors.js"
 import { createPkcePair, isPkceMethod } from "./pkce.js"
@@ -38,8 +38,8 @@ export type BrowserStep =
   | { readonly _tag: "Consent"; readonly screen: ConsentScreen }
 
 export type AuthorizationSettings = {
-  /** The reason to refuse a sign-in, given its id token's claims. */
-  acceptSignIn: Option<(claims: Readonly<Record<string, unknown>>) => Option<string>>
+  /** The caller's `acceptSignIn`, if there is one. */
+  acceptSignIn: Option<SignInCheck>
   allowPlainPkce: boolean
   authorizationCodeLifetime: number
   /** `<baseUrl>/oauth/callback`: the redirect URI registered with the provider. */
@@ -242,32 +242,46 @@ export const createAuthorization = (
   }
 
   /**
-   * Why `acceptSignIn` refuses who signed in, if it does. When the server's own scopes include
-   * `openid` the request always carries it (scopes.ts), so an id token is required: a sign-in
-   * that still comes back without one is refused rather than let through unchecked.
+   * Why `acceptSignIn` refuses who signed in, if it does, or that it failed. When the server's own
+   * scopes include `openid` the request always carries it (scopes.ts), so an id token is required:
+   * a sign-in that still comes back without one is refused rather than let through unchecked.
    */
-  const refusal = (tokens: UpstreamTokens): Option<string> =>
-    settings.acceptSignIn.flatMap((accept) =>
-      Option(tokens.idToken)
-        .filter((idToken) => idToken !== "")
-        .fold(
-          () =>
-            settings.scopes.includes("openid")
-              ? Option("The provider sent no id token, so the account could not be checked.")
-              : Option.none<string>(),
-          (idToken) => accept(idTokenClaims(idToken)),
-        ),
+  const refusal = (
+    request: PendingAuthorization,
+    tokens: UpstreamTokens,
+  ): Promise<Either<OAuthError, Option<string>>> =>
+    settings.acceptSignIn.fold(
+      () => Promise.resolve(Right<OAuthError, Option<string>>(Option.none())),
+      (check) =>
+        Option(tokens.idToken)
+          .filter((idToken) => idToken !== "")
+          .fold(
+            () =>
+              Promise.resolve(
+                Right<OAuthError, Option<string>>(
+                  settings.scopes.includes("openid")
+                    ? Option("The provider sent no id token, so the account could not be checked.")
+                    : Option.none(),
+                ),
+              ),
+            (idToken) =>
+              check(idToken, { clientId: request.clientId, resource: request.resource ?? settings.issuer, tokens }),
+          ),
     )
 
-  /** Issue the client its code, unless `acceptSignIn` refuses who signed in. */
-  const finish = (
+  /** Issue the client its code, unless `acceptSignIn` refuses who signed in, or fails. */
+  const finish = async (
     request: PendingAuthorization,
     tokens: UpstreamTokens,
     back: (error: OAuthError) => BrowserStep,
   ): Promise<BrowserStep> =>
-    refusal(tokens).fold(
-      () => issueCode(request, tokens),
-      (reason) => Promise.resolve(back(Errors.providerRejected("access_denied", Option(reason)))),
+    (await refusal(request, tokens)).fold(
+      (failed) => Promise.resolve(back(failed)),
+      (refused) =>
+        refused.fold(
+          () => issueCode(request, tokens),
+          (reason) => Promise.resolve(back(Errors.providerRejected("access_denied", Option(reason)))),
+        ),
     )
 
   /** The provider sends the user back here, with a code or with an error. */

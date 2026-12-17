@@ -3,6 +3,7 @@
 import { Option, Try } from "functype"
 
 import type { Logger } from "../types/server.js"
+import { type AcceptSignIn, createSignInCheck } from "./acceptance.js"
 import { createAuthorization } from "./authorization.js"
 import { type ClaimsPolicy, createClaimsCopier } from "./claims.js"
 import { createClientRegistry, parseRedirectPatterns } from "./clients.js"
@@ -45,6 +46,12 @@ export type Lifetimes = {
  *   sign-in that still comes back without an id token is refused. It runs again on every
  *   refresh, so a rule tightened later ends sessions it now refuses. A session signed in
  *   without an id token (before `openid` was added) has nothing to check, and keeps refreshing.
+ *   It may return a promise, to ask an account registry. Its second argument says what the sign-in
+ *   is for: `clientId`, `resource` (the MCP server, when `resources` is set) and the provider's
+ *   `tokens`. If it throws or rejects, nothing is issued and the error is logged: the client gets
+ *   `server_error`, and a refresh can be tried again. Give it a timeout of its own, because a
+ *   sign-in or refresh waits for it. A refresh answered again within `refreshRetryWindow` doesn't
+ *   run it, and neither does an MCP call: to end an account's sessions at once, call `revokeUser` too.
  * - `allowedRedirectUriPatterns` — the redirect URIs a client may register, as
  *   `http(s)://host[:port][/path]`. The scheme and host match literally; `*` (any run) and `?`
  *   (one character) match only in the path and query, and a pattern with no path allows any path
@@ -99,8 +106,7 @@ export type Lifetimes = {
  *   gains scopes logs a warning naming them. Off by default.
  */
 export type OAuthProxyConfig = {
-  // eslint-disable-next-line functype/prefer-option -- consumer-facing callback; see the note in types/core.ts on why public types stay plain
-  acceptSignIn?: (claims: Readonly<Record<string, unknown>>) => string | undefined
+  acceptSignIn?: AcceptSignIn
   allowedRedirectUriPatterns?: ReadonlyArray<string>
   allowPlainPkce?: boolean
   authorizationResponseIss?: boolean
@@ -322,9 +328,7 @@ export const createAuthorizationServer = (
     },
     logger,
   )
-  const acceptSignIn = Option(config.acceptSignIn).map(
-    (accept) => (claims: Readonly<Record<string, unknown>>) => Option(accept(claims)),
-  )
+  const acceptSignIn = Option(config.acceptSignIn).map((accept) => createSignInCheck(accept, logger))
   const upstream = createUpstream(config.upstream, {
     defaultAccessTokenLifetime: lifetimes.accessToken,
     fetch: config.fetch ?? ((url, init) => fetch(url, init)),

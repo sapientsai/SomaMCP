@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import type { SignInContext } from "../../../src/oauth/acceptance.js"
 import { s256 } from "../../../src/oauth/pkce.js"
 import { createMemoryStore } from "../../../src/oauth/stores/memory.js"
 import {
@@ -18,6 +19,7 @@ import {
   register,
   right,
   signIn,
+  spyStore,
   type TestServer,
 } from "./harness.js"
 
@@ -410,6 +412,56 @@ describe("acceptSignIn", () => {
     const b = await register(without)
     expect((await signIn(without, b.client_id)).back.searchParams.get("code")).not.toBeNull()
     expect(accept).not.toHaveBeenCalled()
+  })
+
+  it("waits for a promise, and is told the client, the resource and the provider's tokens", async () => {
+    const provider = createFakeProvider()
+    const accept = vi.fn(async (claims: Readonly<Record<string, unknown>>, _context: SignInContext) => {
+      await new Promise((done) => setTimeout(done, 5))
+      return claims.email === "ok@example.com" ? undefined : "Not on the list."
+    })
+    const server = make(provider, { acceptSignIn: accept })
+    const { client_id } = await register(server)
+    provider.queue(json({ access_token: "a", id_token: idToken({ email: "ok@example.com" }) }))
+    expect((await signIn(server, client_id)).back.searchParams.get("code")).not.toBeNull()
+    provider.queue(json({ access_token: "b", id_token: idToken({ email: "other@example.com" }) }))
+    const refused = (await signIn(server, client_id)).back
+    expect(refused.searchParams.get("error_description")).toBe("Not on the list.")
+    expect(refused.searchParams.has("code")).toBe(false)
+    // No `resources` list, so the tokens are for the server itself.
+    expect(
+      accept.mock.calls.map(([, { clientId, resource, tokens }]) => [clientId, resource, tokens.accessToken]),
+    ).toEqual([
+      [client_id, BASE, "a"],
+      [client_id, BASE, "b"],
+    ])
+  })
+
+  it.each([
+    ["rejects", () => Promise.reject(new Error("registry.internal did not answer"))],
+    [
+      "throws",
+      () => {
+        throw new Error("registry.internal did not answer")
+      },
+    ],
+  ])("issues no code when it %s: the client gets server_error, and only the log says why", async (_how, accept) => {
+    const provider = createFakeProvider()
+    const error = vi.fn()
+    const { saves, store } = spyStore()
+    const server = make(provider, { acceptSignIn: accept, logger: { error, warn: () => {} }, store })
+    const { client_id } = await register(server)
+    provider.queue(json({ access_token: "a", id_token: idToken({ email: "ok@example.com" }) }))
+    const { back } = await signIn(server, client_id)
+    expect(back.origin + back.pathname).toBe(CALLBACK)
+    expect(Object.fromEntries(back.searchParams)).toEqual({
+      error: "server_error",
+      error_description: "The server could not check this account. Try again.",
+      iss: BASE,
+      state: "client-state",
+    })
+    expect(saves.filter(({ key }) => key.startsWith("code:"))).toEqual([])
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("acceptSignIn failed"), expect.any(Error))
   })
 })
 

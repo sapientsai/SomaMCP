@@ -4,6 +4,7 @@ import { Option, Ref } from "functype"
 
 import { getRequestHeader } from "../auth/request.js"
 import type { AuthProvider } from "../types/auth.js"
+import type { AcceptSignIn } from "./acceptance.js"
 import { idTokenClaims } from "./claims.js"
 import { createOAuthRoutes, mcpChallenge, mcpScopeChallenge } from "./http.js"
 import type { UpstreamTokens } from "./records.js"
@@ -185,17 +186,21 @@ export const createAzureProvider = (
   }
   const anyRule = tenantCheck.isSome() || ownRule.isSome()
   /** The tenant check first, then the caller's own rule. */
-  const refusal = (claims: Readonly<Record<string, unknown>>): Option<string> =>
+  const refusal: AcceptSignIn = (claims, context) =>
     tenantCheck
       .flatMap((check) => check(claims))
       .fold(
-        () => ownRule.flatMap((rule) => Option(rule(claims))),
-        (reason) => Option(reason),
+        () =>
+          ownRule.fold(
+            () => undefined,
+            (rule) => rule(claims, context),
+          ),
+        (reason) => reason,
       )
   return buildProvider(
     {
       ...shared,
-      acceptSignIn: anyRule ? (claims) => refusal(claims).orUndefined() : undefined,
+      acceptSignIn: anyRule ? refusal : undefined,
       scopes,
       store: tokenStorage,
       subjectClaim: shared.subjectClaim ?? "oid",

@@ -190,6 +190,80 @@ describe("somamcp/oauth in workerd (no nodejs_compat)", () => {
     expect(await upstreamAt(second.access_token, b)).toBeNull()
   })
 
+  it("waits for an acceptSignIn that asks a registry, at sign-in and on refresh", async () => {
+    const at = async (url: string, init: RequestInit = {}): Promise<Response> =>
+      (await mf.dispatchFetch(url, { ...init, redirect: "manual" } as never)) as unknown as Response
+    const setStatus = (account: string, status: string) =>
+      at(`https://accounts.test/?${new URLSearchParams({ account, status })}`)
+    const { client_id } = (await (
+      await at("https://registry.test/oauth/register", {
+        body: JSON.stringify({ redirect_uris: [CALLBACK] }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      })
+    ).json()) as { client_id: string }
+    const verifier = randomBytes(32).toString("base64url")
+    const signInAs = async (account: string): Promise<URL> => {
+      const provider = locationOf(
+        await at(
+          `https://registry.test/oauth/authorize?${new URLSearchParams({
+            client_id,
+            code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+            code_challenge_method: "S256",
+            redirect_uri: CALLBACK,
+            resource: "https://b.test/mcp",
+            response_type: "code",
+          })}`,
+        ),
+      )
+      const state = provider.searchParams.get("state") ?? ""
+      return locationOf(
+        await at(`https://registry.test/oauth/callback?${new URLSearchParams({ code: account, state })}`),
+      )
+    }
+    const token = (fields: Record<string, string>) =>
+      at("https://registry.test/oauth/token", form({ client_id, ...fields }))
+
+    expect((await signInAs("stranger")).searchParams.get("error")).toBe("access_denied")
+    await setStatus("avery", "unreachable")
+    const unchecked = await signInAs("avery")
+    expect(unchecked.searchParams.get("error")).toBe("server_error")
+    expect(unchecked.searchParams.has("code")).toBe(false)
+
+    await setStatus("avery", "active")
+    const code = (await signInAs("avery")).searchParams.get("code") ?? ""
+    const issued = await token({ code, code_verifier: verifier, grant_type: "authorization_code" })
+    expect(issued.status).toBe(200)
+    const first = (await issued.json()) as { refresh_token: string }
+
+    // An outage costs one refresh, not the session.
+    await setStatus("avery", "unreachable")
+    const failed = await token({ grant_type: "refresh_token", refresh_token: first.refresh_token })
+    expect(failed.status).toBe(503)
+    expect(await failed.json()).toMatchObject({ error: "server_error" })
+    await setStatus("avery", "active")
+    const refreshed = await token({ grant_type: "refresh_token", refresh_token: first.refresh_token })
+    expect(refreshed.status).toBe(200)
+    const second = (await refreshed.json()) as { refresh_token: string }
+
+    await setStatus("avery", "suspended")
+    const refused = await token({ grant_type: "refresh_token", refresh_token: second.refresh_token })
+    expect(refused.status).toBe(400)
+    expect(await refused.json()).toEqual({
+      error: "invalid_grant",
+      error_description: "This account is not active.",
+    })
+
+    const asked = (await (await at("https://accounts.test/")).json()) as ReadonlyArray<{ sub: string }>
+    expect(asked.map(({ sub }) => sub)).toEqual(["stranger", "avery", "avery", "avery", "avery", "avery"])
+    expect(asked.at(-1)).toEqual({
+      accessToken: "upstream-avery",
+      clientId: client_id,
+      resource: "https://b.test/mcp",
+      sub: "avery",
+    })
+  })
+
   it("builds the Azure provider at module scope, and serves its metadata", async () => {
     const res = (await mf.dispatchFetch(
       "https://azure.test/.well-known/oauth-authorization-server",

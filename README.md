@@ -278,9 +278,22 @@ await server.start({ httpStream: { host: "0.0.0.0", port: 3000 }, transportType:
 - **Server scopes without `openid`:** Microsoft never sends an id token, so there's nothing to check. The sign-in goes ahead, and the startup warning says the tenant isn't checked.
 - **A domain name, or `common`, `organizations` or `consumers`:** there's no single tenant id to compare. Give the GUID to get the check.
 
-`acceptSignIn(claims)` adds a rule of your own: it gets the id token's claims and returns the reason to refuse a sign-in, or `undefined` to accept it. On the Azure provider it runs after the tenant check, so it only sees accounts from your tenant.
+`acceptSignIn(claims, context)` adds a rule of your own: it gets the id token's claims and returns the reason to refuse a sign-in, or `undefined` to accept it. On the Azure provider it runs after the tenant check, so it only sees accounts from your tenant.
 
-Both run again on every refresh, on the newest id token. A rule tightened later, or a `tenantId` changed to a GUID, ends the sessions it now refuses: their next refresh gets `invalid_grant`, which makes the client sign in again. Access tokens already issued work until they expire, an hour by default. A session signed in without an id token, because `openid` was added later, has nothing to check. Its refreshes ask Microsoft only for what the sign-in granted, so no id token ever comes (unless `widenScopesOnRefresh` widens it for some other new scope, which brings one, and then the check runs and can end it), and it keeps refreshing, unchecked, for as long as it's in use. If those sessions must end, change `jwtSigningKey`, which signs everyone out.
+It may return a promise, so it can ask an account registry. `context` says what the sign-in is for: `clientId`, `resource` (the MCP server, one of `resources`, or `baseUrl` when that isn't set) and the provider's `tokens`:
+
+```typescript
+acceptSignIn: async (claims, { resource }) => {
+  const account = await registry.find(String(claims.sub), { signal: AbortSignal.timeout(5_000) })
+  return account?.active && account.servers.includes(resource) ? undefined : "This account can't use this server."
+},
+```
+
+A check that throws or rejects lets no one in, and signs no one out. Nothing is issued, the server logs the error, and the client gets `server_error` with no detail. The refresh token still works, so the client can try again once the registry answers. Return a reason only for an account you mean to refuse: on a refresh, it ends the session. Give the call a timeout, because the sign-in waits for it.
+
+The check doesn't run on MCP calls, or when a client sends a used refresh token again within `refreshRetryWindow` (60 seconds) and gets the same answer. So an account you suspend keeps working until its access token expires, an hour by default, unless you call `revokeUser` too, which stops it at once.
+
+The tenant check and `acceptSignIn` run again on every refresh, on the newest id token. A rule tightened later, or a `tenantId` changed to a GUID, ends the sessions it now refuses: their next refresh gets `invalid_grant`, which makes the client sign in again. Access tokens already issued work until they expire, an hour by default. A session signed in without an id token, because `openid` was added later, has nothing to check. Its refreshes ask Microsoft only for what the sign-in granted, so no id token ever comes (unless `widenScopesOnRefresh` widens it for some other new scope, which brings one, and then the check runs and can end it), and it keeps refreshing, unchecked, for as long as it's in use. If those sessions must end, change `jwtSigningKey`, which signs everyone out.
 
 `provider.revokeUser(subject)` ends every sign-in a user holds now. Their access tokens stop working at once, so their next call gets the 401, and their next refresh gets `invalid_grant`. They can sign in again straight away; to keep them out, add `acceptSignIn` as well. `subject` is the id token claim `subjectClaim` names: `sub` by default, and `oid` on the Azure provider, which tools read as `context.session.oid`. A sign-in made without that claim, such as one without `openid`, can't be matched. Microsoft's own tokens stay valid until they expire, because this server only stops using them. somamcp ships no admin endpoint. The safest way to call it is an operator's script, built with the server's `tokenStorage` (a `createDiskStore` or your own shared store) and `encryptionKey`, because every instance reads the same store:
 

@@ -4,7 +4,8 @@
 // provider's tokens in the store: each JWT's `jti` maps to a key under which they live.
 // Authorization codes and refresh tokens are single-use, claimed with the store's atomic
 // `take`; a refresh that fails puts its token back, so the client can retry it, unless it
-// failed because `acceptSignIn` now refuses the account.
+// failed because `acceptSignIn` now refuses the account. An `acceptSignIn` that fails refuses nothing:
+// the token goes back, with the provider's newest refresh token behind it.
 //
 // A refresh that succeeds keeps its answer for `refreshRetryWindow` (a minute) under the token it
 // used up. A client whose connection dropped before the answer arrived still holds only that
@@ -23,6 +24,7 @@
 import type { Either } from "functype"
 import { Left, Option, Right, Try } from "functype"
 
+import type { SignInCheck } from "./acceptance.js"
 import { type ClaimsCopier, idTokenClaims } from "./claims.js"
 import type { ClientRegistry } from "./clients.js"
 import { OAuthError as Errors, type OAuthError } from "./errors.js"
@@ -57,8 +59,8 @@ export type TokenResponse = {
 type Holder = { readonly audience: string; readonly clientId: string }
 
 export type GrantSettings = {
-  /** The reason to refuse a sign-in, given its id token's claims. Checked again on every refresh. */
-  acceptSignIn: Option<(claims: Readonly<Record<string, unknown>>) => Option<string>>
+  /** The caller's `acceptSignIn`, if there is one. Asked again on every refresh. */
+  acceptSignIn: Option<SignInCheck>
   allowPlainPkce: boolean
   /** For upstream tokens that came without an `expires_in`. */
   defaultAccessTokenLifetime: number
@@ -251,14 +253,20 @@ export const createGrants = (
   }
 
   /**
-   * Why `acceptSignIn` refuses the account behind a refresh, judged on the newest id token. A
-   * session signed in without one (no `openid` then) has nothing to judge, and is let through:
-   * refusing it would sign out every user of a server that adds `openid` later.
+   * Why `acceptSignIn` refuses the account behind a refresh, judged on the newest id token, or that
+   * it failed. A session signed in without one (no `openid` then) has nothing to judge, and is let
+   * through: refusing it would sign out every user of a server that adds `openid` later.
    */
-  const refusal = (tokens: UpstreamTokens): Option<string> =>
-    settings.acceptSignIn.flatMap((accept) =>
-      Option(tokens.idToken).flatMap((idToken) => accept(idTokenClaims(idToken))),
-    )
+  const refusal = (
+    { audience, clientId }: Holder,
+    tokens: UpstreamTokens,
+  ): Promise<Either<OAuthError, Option<string>>> =>
+    settings.acceptSignIn
+      .flatMap((check) => Option(tokens.idToken).map((idToken) => ({ check, idToken })))
+      .fold(
+        () => Promise.resolve(Right<OAuthError, Option<string>>(Option.none())),
+        ({ check, idToken }) => check(idToken, { clientId, resource: audience, tokens }),
+      )
 
   const subjectOf = (tokens: UpstreamTokens): Option<string> =>
     Option(tokens.idToken)
@@ -392,17 +400,34 @@ export const createGrants = (
             .orUndefined(),
           scope: fresh.scope.length > 0 ? fresh.scope : current.scope,
         }
-        const refused = refusal(tokens)
-        if (refused.isSome()) return Left<OAuthError, TokenResponse>(Errors.signInRefused(refused.getOrElse(() => "")))
-        await keepUpstream(grant.upstreamTokenKey, tokens)
-        // Only once the widened tokens are kept: a refresh refused or failed above widened nothing.
-        if (wide) logWidened(grant.scope, tokens.scope)
-        return Right<OAuthError, TokenResponse>(
-          await issuePair({ audience, clientId: grant.clientId }, tokens, grant.upstreamTokenKey),
+        const holder = { audience, clientId: grant.clientId }
+        return (await refusal(holder, tokens)).foldAsync<Either<OAuthError, TokenResponse>>(
+          async (failed) => {
+            await keepRotated(grant.upstreamTokenKey, current, tokens)
+            return Left(failed)
+          },
+          (refused) =>
+            refused.foldAsync<Either<OAuthError, TokenResponse>>(
+              async () => {
+                await keepUpstream(grant.upstreamTokenKey, tokens)
+                // Only once the widened tokens are kept: a refresh refused or failed above widened nothing.
+                if (wide) logWidened(grant.scope, tokens.scope)
+                return Right(await issuePair(holder, tokens, grant.upstreamTokenKey))
+              },
+              (reason) => Left(Errors.signInRefused(reason)),
+            ),
         )
       },
     )
   }
+
+  /**
+   * After `acceptSignIn` failed: keeps the provider's new refresh token and nothing else it sent. The
+   * old one is dead at a provider that rotates them, so without this the client's retry would fail;
+   * the rest wasn't checked, so no session sees it.
+   */
+  const keepRotated = (key: string, current: UpstreamTokens, fresh: UpstreamTokens): Promise<void> =>
+    keepUpstream(key, { ...current, refreshExpiresIn: fresh.refreshExpiresIn, refreshToken: fresh.refreshToken })
 
   /**
    * Logs a widened refresh that came back with scopes the grant lacked. Without it, a widened
