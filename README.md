@@ -289,7 +289,7 @@ acceptSignIn: async (claims, { resource }) => {
 },
 ```
 
-A check that throws or rejects lets no one in, and signs no one out. Nothing is issued, the server logs the error, and the client gets `server_error` with no detail. The refresh token still works, so the client can try again once the registry answers. Return a reason only for an account you mean to refuse: on a refresh, it ends the session. Give the call a timeout, because the sign-in waits for it.
+A check that throws or rejects lets no one in, and signs no one out. Nothing is issued, the server logs the error, and the client gets `server_error` with no detail. The refresh token still works, so the client can try again once the registry answers. Return a reason only for an account you mean to refuse: on a refresh, it ends the session. Give the call a timeout, as above: a sign-in or refresh waits for it, and a refresh whose check never finishes loses the session.
 
 The check doesn't run on MCP calls, or when a client sends a used refresh token again within `refreshRetryWindow` (60 seconds) and gets the same answer. So an account you suspend keeps working until its access token expires, an hour by default, unless you call `revokeUser` too, which stops it at once.
 

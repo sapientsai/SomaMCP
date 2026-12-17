@@ -18,8 +18,9 @@ import type { UpstreamTokens } from "./records.js"
  *
  * - `clientId` — the client the tokens are for. Anyone can register a client, so it names the app
  *   and proves nothing about it.
- * - `resource` — the MCP server the tokens will open, their `aud`: an entry of `resources`, spelled as
- *   it is there. It is `baseUrl` when `resources` is unset, and for a sign-in made before it was set.
+ * - `resource` — the MCP server the tokens will open: an entry of `resources`, spelled as it is there.
+ *   It is `baseUrl` when `resources` is unset, and for a sign-in made before it was set. When the list
+ *   holds both `baseUrl` and this server's own endpoint, a sign-in to this server can show either.
  * - `tokens` — the provider's tokens, the ones tools will see. Keep them out of logs.
  */
 export type SignInContext = {

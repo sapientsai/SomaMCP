@@ -48,10 +48,10 @@ export type Lifetimes = {
  *   refresh, so a rule tightened later ends sessions it now refuses. A session signed in
  *   without an id token (before `openid` was added) has nothing to check, and keeps refreshing.
  *   It may return a promise, to ask an account registry. Its second argument says what the sign-in
- *   is for: `clientId`, `resource` (the MCP server, when `resources` is set) and the provider's
+ *   is for: `clientId`, `resource` (the MCP server, one of `resources`, or `baseUrl` when that is unset) and the provider's
  *   `tokens`. If it throws or rejects, nothing is issued and the error is logged: the client gets
- *   `server_error`, and a refresh can be tried again. Give it a timeout of its own, because a
- *   sign-in or refresh waits for it. A refresh answered again within `refreshRetryWindow` doesn't
+ *   `server_error`, and a refresh can be tried again. Give it a timeout of its own: a
+ *   sign-in or refresh waits for it, and a refresh that never finishes loses the session. A refresh answered again within `refreshRetryWindow` doesn't
  *   run it, and neither does an MCP call: to end an account's sessions at once, call `revokeUser` too.
  * - `afterSignIn` — a step between the sign-in and the client's code, such as connecting another
  *   account. It runs once `acceptSignIn` lets the account in, and gets who signed in and what for
