@@ -25,7 +25,8 @@ export const canonicalResource = (uri: string): Option<string> =>
     .filter((url) => url.username === "" && url.password === "")
     .map((url) => `${url.origin}${url.pathname.endsWith("/") ? url.pathname.slice(0, -1) : url.pathname}${url.search}`)
 
-const same = (a: string, b: string): boolean => {
+/** Whether two URLs name the same MCP server. False when either isn't one. */
+export const sameResource = (a: string, b: string): boolean => {
   const left = canonicalResource(a)
   return left.isSome() && left.contains(canonicalResource(b).getOrElse(() => ""))
 }
@@ -47,10 +48,10 @@ export const createResources = (
   const list = List(configured.getOrElse(() => []))
 
   /** The list's own spelling of `uri`, which is what goes into `aud`. */
-  const listed = (uri: string): Option<string> => list.find((resource) => same(resource, uri))
+  const listed = (uri: string): Option<string> => list.find((resource) => sameResource(resource, uri))
 
   const isOwn = (uri: string): boolean =>
-    same(uri, issuer) || ownEndpoint().exists((endpoint) => same(uri, resourceFor(issuer, endpoint)))
+    sameResource(uri, issuer) || ownEndpoint().exists((endpoint) => sameResource(uri, resourceFor(issuer, endpoint)))
 
   /** Whether `aud` is one this server still issues: the issuer, or a resource on the list. */
   const known = (aud: string): boolean => aud === issuer || listed(aud).isSome()
@@ -62,7 +63,7 @@ export const createResources = (
       .filter((uri) => !isOwn(uri))
       .fold(
         () => aud === issuer || isOwn(aud),
-        (uri) => same(aud, uri),
+        (uri) => sameResource(aud, uri),
       )
 
   const single = (asked: ReadonlyArray<string>): Either<OAuthError, Option<string>> =>

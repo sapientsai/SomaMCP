@@ -2,11 +2,11 @@
 // server in front of an upstream provider, and tools see the upstream provider's tokens.
 import { Option, Ref } from "functype"
 
-import { getRequestHeader } from "../auth/request.js"
 import type { AuthProvider } from "../types/auth.js"
 import type { AcceptSignIn } from "./acceptance.js"
 import { idTokenClaims } from "./claims.js"
-import { createOAuthRoutes, mcpChallenge, mcpScopeChallenge } from "./http.js"
+import { createOAuthRoutes } from "./http.js"
+import { bearerOf, mcpChallenge, mcpScopeChallenge } from "./protectedResource.js"
 import type { UpstreamTokens } from "./records.js"
 import { createAuthorizationServer, type OAuthProxyConfig, type Platform } from "./server.js"
 import type { SignInStep } from "./steps.js"
@@ -53,6 +53,15 @@ export type OAuthAuthProvider<S extends OAuthSession = OAuthSession> = AuthProvi
    */
   revokeUser: (subject: string) => Promise<void>
   /**
+   * The session behind a bearer token this server issued: who signed in, as tools on this server
+   * see it, or `undefined` when the token isn't valid. It is what an MCP server that trusts this one
+   * asks for in `createResourceServerProvider`'s `verify`, and `resource` works as in `upstreamTokens`.
+   * It holds the provider's access, id and refresh tokens, so never send it whole to another server:
+   * pick the fields that server needs.
+   */
+  // eslint-disable-next-line functype/prefer-option -- consumer-facing method; see the note in types/core.ts on why public types stay plain
+  sessionFor: (bearer: string, resource?: string) => Promise<S | undefined>
+  /**
    * The upstream tokens behind a bearer token this server issued, or `undefined` when it is
    * not valid. For routes that check tokens themselves.
    *
@@ -74,12 +83,6 @@ const toSession = (tokens: UpstreamTokens): OAuthSession => ({
   refreshToken: tokens.refreshToken,
   scopes: tokens.scope,
 })
-
-const bearerOf = (request: Option<Request>): Option<string> =>
-  Option(getRequestHeader(request.orUndefined(), "authorization"))
-    .filter((header) => /^Bearer\s+/i.test(header))
-    .map((header) => header.replace(/^Bearer\s+/i, ""))
-    .filter((token) => token !== "")
 
 /** An OAuth server in front of any upstream OAuth 2.0 provider. */
 export const createOAuthProxyProvider = (config: OAuthProxyConfig, platform: Platform): OAuthAuthProvider =>
@@ -110,6 +113,8 @@ const buildProvider = <S extends OAuthSession>(
       return routes(endpoint)
     },
     scopeChallenge: mcpScopeChallenge(server.issuer, server.scopes, config.logger ?? console),
+    sessionFor: async (bearer, resource) =>
+      (await server.resolve(bearer, Option(resource))).map(sessionOf).orUndefined(),
     upstreamTokens: async (bearer, resource) => (await server.resolve(bearer, Option(resource))).orUndefined(),
   }
 }

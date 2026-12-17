@@ -1,6 +1,6 @@
 // The OAuth 2.1 authorization server, put together: it registers clients, runs the
 // browser flow, issues and refreshes tokens, and resolves its tokens to the upstream ones.
-import { Option, Try } from "functype"
+import { Option } from "functype"
 
 import type { Logger } from "../types/server.js"
 import { type AcceptSignIn, createSignInCheck } from "./acceptance.js"
@@ -9,6 +9,7 @@ import { type ClaimsPolicy, createClaimsCopier } from "./claims.js"
 import { createClientRegistry, parseRedirectPatterns } from "./clients.js"
 import { createGrants } from "./grants.js"
 import { createJwtSigner } from "./jwt.js"
+import { checkBaseUrl } from "./origin.js"
 import { createRecords } from "./records.js"
 import { canonicalResource, createResources } from "./resources.js"
 import { type AfterSignIn, createNextStep } from "./steps.js"
@@ -189,26 +190,6 @@ const redirectPatternsOrThrow = (patterns: ReadonlyArray<string> | undefined) =>
     },
     (parsed) => parsed,
   )
-
-/**
- * Whether `baseUrl` is an origin. Its routes mount at the server's root, so a path would put the
- * metadata and endpoints it advertises where nothing answers.
- */
-const isOrigin = (baseUrl: string): boolean =>
-  Try(() => new URL(baseUrl))
-    .toOption()
-    .exists((url) => url.pathname === "/" && url.search === "" && url.hash === "")
-
-/**
- * @interop Refused when the server is created: the factory has no other way to report a bad
- * config. The string itself is kept as given, because live tokens carry it as their issuer.
- */
-const checkBaseUrl = (baseUrl: string): void => {
-  if (!isOrigin(baseUrl))
-    throw new Error(
-      `[somamcp/oauth] baseUrl must be an origin such as https://mcp.example.com, with no path, query or fragment; got "${baseUrl}". Serve the server at the root of its own host.`,
-    )
-}
 
 /**
  * What differs between runtimes. Node can generate keys, keep a store of its own and run a

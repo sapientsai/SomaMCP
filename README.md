@@ -312,8 +312,8 @@ server.addRoute({
   handler: async (c) => {
     // Whose sign-in this is. undefined when it expired, or this is another browser.
     const step = await auth.pausedSignIn(c.req.raw, c.req.query("state") ?? "")
-    if (!step) return c.text("Start again from your app.", 400)
-    await connections.save(String(step.claims.sub), await redeemVendorCode(c.req.query("code")))
+    if (typeof step?.claims.sub !== "string") return c.text("Start again from your app.", 400)
+    await connections.save(step.claims.sub, await redeemVendorCode(c.req.query("code")))
     return c.redirect(step.resumeUrl)
   },
   method: "GET",
@@ -386,6 +386,38 @@ const tokens = await auth.upstreamTokens(bearer, "https://notes.example.com/mcp"
 - **Changing the list:** people signed in before you set it stay signed in, to this server alone. When this server's own endpoint is on the list, their next refresh that names it (Claude names it on every one) ties the sign-in to that URL, as if they had signed in for it. Taking an entry off ends its sign-ins, and unsetting the list ends every sign-in tied to a resource, theirs included.
 
 Without `resources`, `resource` is ignored and every token is for this server.
+
+**An MCP server that trusts a separate sign-in server** uses `createResourceServerProvider`. It sends clients to the sign-in server, and asks it about each token. It holds no signing key, so breaking into it doesn't let anyone make tokens for the others. On Workers, ask over a service binding, which no public URL reaches:
+
+```typescript
+// The sign-in server's Worker, where `auth` is the provider above.
+export class Tokens extends WorkerEntrypoint {
+  async check(token: string, resource: string) {
+    const session = await auth.sessionFor(token, resource)
+    const sub = session?.claims.sub
+    if (!session || typeof sub !== "string" || (await isSuspended(sub))) return undefined
+    return { scopes: session.scopes, sub }
+  }
+}
+
+// The notes server's Worker, with a service binding AUTH to that entrypoint.
+const server = createServer({
+  auth: createResourceServerProvider({
+    authorizationServer: "https://auth.example.com", // the sign-in server's baseUrl
+    baseUrl: "https://notes.example.com", // with the MCP path, one of its `resources`
+    verify: (token, resource) => env.AUTH.check(token, resource),
+  }),
+  name: "notes",
+  version: "1.0.0",
+})
+```
+
+- **What `verify` returns is `context.session`,** so return what the tools need, and `scopes` if any tool has `requiredScopes`. `undefined` is a 401. Any object counts as a session, so turn an answer like `{ active: false }` into `undefined`.
+- **Never return `sessionFor`'s session whole.** It holds the sign-in provider's access, id and refresh tokens, and the MCP server shouldn't have them. Pick the fields, as above.
+- **Pass `resource` on.** The sign-in server must refuse a token for any other server, which `sessionFor` and `upstreamTokens` do. As a second guard, a JWT whose `aud` isn't this server's URL is refused before `verify` is asked. So a sign-in server that puts something else there, such as a client id, won't work with this provider.
+- **It runs on every MCP request,** so suspending an account or calling `revokeUser` takes effect on the next call. Give it a timeout.
+- **When `verify` throws, the client gets a 503,** and the error is logged. A 401 would make clients throw away tokens that are still good. Throw a `UserError` to send a 401 with your own message.
+- **Never put `check` on a public route.** It would tell anyone with a token what it opens.
 
 **The consent page** shows the app's registered name, the host the user returns to, the provider and the requested scopes. Anyone can register any name, so the page asks the user to approve only if they started from the return host, which is the verified part.
 
@@ -909,13 +941,13 @@ somamcp 2.0 drops FastMCP. If you need FastMCP, stay on somamcp `^1.5`, which ha
 
 **OAuth server** (`somamcp/node`)
 
-- `createAzureProvider`, `createOAuthProxyProvider`
+- `createAzureProvider`, `createOAuthProxyProvider`, `createResourceServerProvider`
 - Stores: `createDiskStore`, `createMemoryStore`, `createEncryptedStore`
-- Types: `AzureProviderConfig`, `AzureSession`, `OAuthAuthProvider` (adds `upstreamTokens(bearer, resource?)`, `revokeUser(subject)` and `close()`), `OAuthSession`, `OAuthProxyConfig`, `UpstreamConfig`, `Lifetimes`, `ClaimsPolicy`, `OAuthError`, `TokenStore`, `DiskStoreOptions`, `UpstreamTokens`
+- Types: `AzureProviderConfig`, `AzureSession`, `OAuthAuthProvider` (adds `sessionFor(bearer, resource?)`, `upstreamTokens(bearer, resource?)`, `pausedSignIn(request, transactionId)`, `revokeUser(subject)` and `close()`), `OAuthSession`, `OAuthProxyConfig`, `ResourceServerConfig`, `AcceptSignIn`, `SignInContext`, `AfterSignIn`, `SignInStep`, `UpstreamConfig`, `Lifetimes`, `ClaimsPolicy`, `OAuthError`, `TokenStore`, `DiskStoreOptions`, `UpstreamTokens`
 
 **OAuth server** (`somamcp/oauth`)
 
-- `createAzureProvider`, `createOAuthProxyProvider`, `createMemoryStore`
+- `createAzureProvider`, `createOAuthProxyProvider`, `createResourceServerProvider`, `createMemoryStore`
 - Types: as `somamcp/node`'s, with `store` (`tokenStorage`), `jwtSigningKey` and `encryptionKey` required, `TokenStore`'s `take` required, and without `DiskStoreOptions`
 
 **OAuth store on Workers** (`somamcp/cloudflare`)
