@@ -1,9 +1,9 @@
 // An MCP server whose sign-in happens on another server (RFC 9728): it sends clients there, and
 // checks the tokens they come back with by asking. It issues nothing and holds no signing key, so a
 // server that is broken into can't make tokens for the others.
-import { Option, Ref } from "functype"
+import type { Either } from "functype"
+import { Left, Option, Ref, Right } from "functype"
 
-import { runAuthenticate } from "../auth/resolve.js"
 import type { AuthProvider } from "../types/auth.js"
 import type { SessionAuth } from "../types/core.js"
 import type { Logger } from "../types/server.js"
@@ -29,7 +29,9 @@ import { canonicalResource, resourceFor, sameResource } from "./resources.js"
  * - `verify` — asks the sign-in server about a token, for `resource`, this server: the session tools
  *   see as `context.session`, or `undefined` for a token that isn't valid. It must pass `resource` on,
  *   and the sign-in server must refuse a token for any other; somamcp's `sessionFor` and
- *   `upstreamTokens` do. A JWT whose `aud` doesn't name this server is refused before it is asked.
+ *   `upstreamTokens` do. A JWT whose `aud` doesn't name this server's URL is refused before it is asked.
+ *   Any object is a session, so return `undefined` for an answer like `{ active: false }`. Return only
+ *   the fields tools need: `sessionFor`'s whole session holds the provider's refresh token.
  *   It runs on every MCP request, so the sign-in server can end a session at once.
  *   If it throws or rejects, the request gets a 503 and the error is logged: the token may be good,
  *   and a 401 would make the client throw it away. A `UserError` it throws is a 401 with that
@@ -90,6 +92,27 @@ export const createResourceServerProvider = <S extends SessionAuth = SessionAuth
     scopes,
   })
 
+  /**
+   * What `verify` answered: a session, which is an object, or none. Anything else it could resolve
+   * with, such as `true` from an untyped binding, is a mistake that must not count as a session.
+   * Left is what it threw or rejected with, as it was, even when that is `undefined`. Not
+   * `Try.fromPromise`, which turns a rejected `Response` into an `Error`.
+   */
+  const ask = (token: string, resource: string): Promise<Either<unknown, Option<S>>> =>
+    Promise.resolve()
+      .then(() => config.verify(token, resource))
+      .then(
+        (answer: unknown) => {
+          if (typeof answer === "object" && answer !== null) return Right<unknown, Option<S>>(Option(answer as S))
+          return answer
+            ? Left<unknown, Option<S>>(
+                new Error(`verify must return a session object or undefined, not a ${typeof answer}`),
+              )
+            : Right<unknown, Option<S>>(Option.none<S>())
+        },
+        (reason: unknown) => Left<unknown, Option<S>>(reason),
+      )
+
   /** What to reject with when `verify` failed rather than answered. The convention is `authenticate`'s own. */
   const rejection = (error: unknown): unknown => {
     if (error instanceof Response || isUserError(error)) return error
@@ -107,14 +130,9 @@ export const createResourceServerProvider = <S extends SessionAuth = SessionAuth
             .orThrow(new Error("[somamcp/oauth] pass this provider to createServer({ auth }), which mounts it."))
           const resource = resourceFor(config.baseUrl, endpoint())
           if (!mayBeFor(token, resource)) return undefined
-          return (await runAuthenticate(() => config.verify(token, resource))).fold(
-            (failure) =>
-              failure.fold(
-                () => Promise.resolve<S | undefined>(undefined),
-
-                (error) => Promise.reject<S | undefined>(rejection(error)),
-              ),
-            (session) => Promise.resolve<S | undefined>(session),
+          return (await ask(token, resource)).fold(
+            (failure) => Promise.reject<S | undefined>(rejection(failure)),
+            (session) => Promise.resolve(session.orUndefined()),
           )
         },
       ),

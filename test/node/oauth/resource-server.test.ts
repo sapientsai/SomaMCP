@@ -150,6 +150,18 @@ describe("checking a token", () => {
     expect(verify).toHaveBeenCalledWith(jwt(claims), MCP)
   })
 
+  it.each([undefined, null, false, 0, ""])("takes %j from verify as no session", async (answer) => {
+    const res = await setup({ verify: () => answer as unknown as undefined }).call("opaque")
+    expect(res.status).toBe(401)
+  })
+
+  it.each([true, "avery", 1])("refuses %j from verify, which is neither a session nor a no", async (answer) => {
+    const error = vi.fn()
+    const res = await setup({ logger: { error }, verify: () => answer as unknown as Session }).call("opaque")
+    expect(res.status).toBe(503)
+    expect(String(error.mock.calls[0]?.[1])).toContain("must return a session object")
+  })
+
   it("follows the MCP endpoint when start() moves it", async () => {
     const { server, verify } = setup()
     await server.start({ httpStream: { endpoint: "/v2/mcp", host: "127.0.0.1", port: 0 }, transportType: "httpStream" })
@@ -159,6 +171,8 @@ describe("checking a token", () => {
       )
       expect(res.headers.get("www-authenticate")).toContain("/.well-known/oauth-protected-resource/v2/mcp")
       expect(verify).toHaveBeenCalledWith("opaque-bad", `${BASE}/v2/mcp`)
+      const metadata = await server.fetch(new Request(`${BASE}/.well-known/oauth-protected-resource/v2/mcp`))
+      expect(await metadata.json()).toMatchObject({ resource: `${BASE}/v2/mcp` })
     } finally {
       await server.stop()
     }
@@ -190,6 +204,30 @@ describe("when verify fails", () => {
       expect(error).toHaveBeenCalledWith(expect.stringContaining("verify failed"), expect.any(Error))
     },
   )
+
+  // What a timeout made with `setTimeout(reject, ms)` rejects with.
+  it.each([undefined, null])("answers 503 and logs when it rejects with %j", async (reason) => {
+    const error = vi.fn()
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the case under test
+    const res = await setup({ logger: { error }, verify: () => Promise.reject(reason) }).call("opaque")
+    expect(res.status).toBe(503)
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("verify failed"), reason)
+  })
+
+  it("answers 503 on a protected route too", async () => {
+    const { get, server } = setup({ verify: () => Promise.reject(new Error("auth.internal is down")) })
+    server.addRoute({ handler: () => new Response("secret"), method: "GET", path: "/private", protected: true })
+    expect((await get("/private", { headers: { authorization: "Bearer opaque" } })).status).toBe(503)
+    expect((await get("/private")).status).toBe(401)
+  })
+
+  it("sends a UserError's message whole in the body, and what a header can carry of it in the header", async () => {
+    const message = "Your account is “paused”…\nAsk an admin."
+    const res = await setup({ verify: () => Promise.reject(new UserError(message)) }).call("t")
+    expect(res.status).toBe(401)
+    expect(res.headers.get("www-authenticate")).toContain('error_description="Your account is ?paused???Ask an admin."')
+    expect(await res.json()).toMatchObject({ error: { message } })
+  })
 
   it("passes on a UserError's message as a 401, and a Response as it is", async () => {
     const told = await setup({ verify: () => Promise.reject(new UserError("Your account is suspended.")) }).call("t")

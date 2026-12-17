@@ -56,6 +56,8 @@ export type OAuthAuthProvider<S extends OAuthSession = OAuthSession> = AuthProvi
    * The session behind a bearer token this server issued: who signed in, as tools on this server
    * see it, or `undefined` when the token isn't valid. It is what an MCP server that trusts this one
    * asks for in `createResourceServerProvider`'s `verify`, and `resource` works as in `upstreamTokens`.
+   * It holds the provider's access, id and refresh tokens, so never send it whole to another server:
+   * pick the fields that server needs.
    */
   // eslint-disable-next-line functype/prefer-option -- consumer-facing method; see the note in types/core.ts on why public types stay plain
   sessionFor: (bearer: string, resource?: string) => Promise<S | undefined>

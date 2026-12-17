@@ -59,10 +59,12 @@ export const mcpChallenge =
   (issuer: string, logger: Pick<Logger, "error">) =>
   ({ endpoint, error, requestId }: AuthChallenge): Response => {
     const message = challengeMessage(error, logger)
+    // A header takes no newline and no character past Latin-1; the body carries the message as it is.
+    const described = message.replace(/[^\x20-\x7E]/g, "?").replace(/"/g, '\\"')
     const parameters = [
       `resource_metadata="${protectedResourceMetadataUrl(resourceFor(issuer, endpoint))}"`,
       'error="invalid_token"',
-      `error_description="${message.replace(/"/g, '\\"')}"`,
+      `error_description="${described}"`,
     ]
     return json({ error: { code: -32000, message }, id: requestId, jsonrpc: "2.0" }, 401, {
       "WWW-Authenticate": `Bearer ${parameters.join(", ")}`,

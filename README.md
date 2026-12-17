@@ -412,8 +412,9 @@ const server = createServer({
 })
 ```
 
-- **What `verify` returns is `context.session`,** so return what the tools need, and `scopes` if any tool has `requiredScopes`. `undefined` is a 401.
-- **Pass `resource` on.** The sign-in server must refuse a token for any other server, which `sessionFor` and `upstreamTokens` do. As a second guard, a JWT whose `aud` doesn't name this server is refused before `verify` is asked.
+- **What `verify` returns is `context.session`,** so return what the tools need, and `scopes` if any tool has `requiredScopes`. `undefined` is a 401. Any object counts as a session, so turn an answer like `{ active: false }` into `undefined`.
+- **Never return `sessionFor`'s session whole.** It holds the sign-in provider's access, id and refresh tokens, and the MCP server shouldn't have them. Pick the fields, as above.
+- **Pass `resource` on.** The sign-in server must refuse a token for any other server, which `sessionFor` and `upstreamTokens` do. As a second guard, a JWT whose `aud` isn't this server's URL is refused before `verify` is asked. So a sign-in server that puts something else there, such as a client id, won't work with this provider.
 - **It runs on every MCP request,** so suspending an account or calling `revokeUser` takes effect on the next call. Give it a timeout.
 - **When `verify` throws, the client gets a 503,** and the error is logged. A 401 would make clients throw away tokens that are still good. Throw a `UserError` to send a 401 with your own message.
 - **Never put `check` on a public route.** It would tell anyone with a token what it opens.
