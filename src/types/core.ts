@@ -133,6 +133,10 @@ export type ToolVisibility = "app" | "model"
 
 export type ToolUiMeta = {
   [key: string]: unknown
+  /** A page's setting, not a tool's: it goes in the page's `ui`, on `createUiResource` or the resource's `_meta`. */
+  csp?: never
+  /** A page's setting, not a tool's. */
+  permissions?: never
   /** The `ui://` resource that shows this tool's result as a page. */
   resourceUri?: string
   /** Defaults to both. `["app"]` hides the tool from the agent, but the server still lists it. */
@@ -162,6 +166,10 @@ export type UiResourceMeta = {
     microphone?: UiPermission
   }
   prefersBorder?: boolean
+  /** A tool's setting, not a page's: it goes in the tool's `_meta.ui`. */
+  resourceUri?: never
+  /** A tool's setting, not a page's. */
+  visibility?: never
 }
 
 /** A resource's `_meta`, as it goes out in `resources/list` and on each `resources/read` item. */

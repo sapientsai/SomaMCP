@@ -67,6 +67,33 @@ const makeServer = () => {
     name: "refresh_dashboard",
   })
   server.addTool({ execute: async () => "plain", name: "plain_tool" })
+  // Odd values in the two keys.
+  server.addTool({
+    _meta: { "ui/resourceUri": 42, ui: { resourceUri: page.uri } },
+    execute: async () => "",
+    name: "odd_flat",
+  })
+  server.addTool({ _meta: { "ui/resourceUri": 42 }, execute: async () => "", name: "flat_not_string" })
+  server.addTool({
+    _meta: { "ui/resourceUri": page.uri, ui: { resourceUri: "" } },
+    execute: async () => "",
+    name: "empty_ui",
+  })
+  server.addTool({
+    _meta: { "ui/resourceUri": "", ui: { resourceUri: page.uri } },
+    execute: async () => "",
+    name: "empty_flat",
+  })
+  server.addTool({ _meta: { "com.example/other": 1 }, execute: async () => "", name: "other_meta" })
+  // A resource whose load returns several items, each with its own _meta, one of them a blob.
+  server.addResource({
+    load: async () => [
+      { _meta: { ui: { prefersBorder: true } }, mimeType: MCP_APP_MIME_TYPE, text: "<p>one</p>" },
+      { _meta: { "com.example/part": 2 }, blob: "AQID", mimeType: "application/octet-stream" },
+    ],
+    name: "Multi",
+    uri: "ui://apps/multi",
+  })
   return server
 }
 
@@ -123,14 +150,25 @@ describe.each(ERAS)("MCP Apps on the wire (%s)", (_era, modern) => {
     const { resourceTemplates } = (await call("resources/templates/list")) as {
       resourceTemplates: ReadonlyArray<Record<string, unknown>>
     }
-    expect(resourceTemplates[0]).toMatchObject({
-      _meta: { ui: { prefersBorder: false } },
-      uriTemplate: "ui://apps/item/{id}",
-    })
+    expect(resourceTemplates).toEqual([
+      {
+        _meta: { ui: { prefersBorder: false } },
+        mimeType: MCP_APP_MIME_TYPE,
+        name: "Item page",
+        uriTemplate: "ui://apps/item/{id}",
+      },
+    ])
     const { contents } = (await call("resources/read", { uri: "ui://apps/item/42" })) as {
       contents: ReadonlyArray<Record<string, unknown>>
     }
-    expect(contents[0]).toMatchObject({ _meta: { ui: { prefersBorder: false } }, text: "<p>42</p>" })
+    expect(contents).toEqual([
+      {
+        _meta: { ui: { prefersBorder: false } },
+        mimeType: MCP_APP_MIME_TYPE,
+        text: "<p>42</p>",
+        uri: "ui://apps/item/42",
+      },
+    ])
   })
 
   it("sends ui.resourceUri and the legacy flat key, each filled from the other", async () => {
@@ -152,8 +190,39 @@ describe.each(ERAS)("MCP Apps on the wire (%s)", (_era, modern) => {
     })
   })
 
+  it("treats an empty string as not set, and sends a non-string flat value as written", async () => {
+    const tools = await toolsByName()
+    const both = { "ui/resourceUri": "ui://apps/dashboard", ui: { resourceUri: "ui://apps/dashboard" } }
+    expect(tools.empty_ui?._meta).toEqual(both)
+    expect(tools.empty_flat?._meta).toEqual(both)
+    expect(tools.odd_flat?._meta).toEqual({ "ui/resourceUri": 42, ui: { resourceUri: "ui://apps/dashboard" } })
+    expect(tools.flat_not_string?._meta).toEqual({ "ui/resourceUri": 42 })
+  })
+
+  it("sends a _meta with neither key as written", async () => {
+    expect((await toolsByName()).other_meta?._meta).toEqual({ "com.example/other": 1 })
+  })
+
+  it("sends each read item's own _meta, text and blob alike", async () => {
+    const { contents } = (await call("resources/read", { uri: "ui://apps/multi" })) as {
+      contents: ReadonlyArray<Record<string, unknown>>
+    }
+    expect(contents).toEqual([
+      {
+        _meta: { ui: { prefersBorder: true } },
+        mimeType: MCP_APP_MIME_TYPE,
+        text: "<p>one</p>",
+        uri: "ui://apps/multi",
+      },
+      { _meta: { "com.example/part": 2 }, blob: "AQID", mimeType: "application/octet-stream", uri: "ui://apps/multi" },
+    ])
+  })
+
   it("still lists an app-only tool, because the client does the hiding", async () => {
-    expect((await toolsByName()).refresh_dashboard?._meta).toMatchObject({ ui: { visibility: ["app"] } })
+    expect((await toolsByName()).refresh_dashboard?._meta).toEqual({
+      "ui/resourceUri": "ui://apps/dashboard",
+      ui: { resourceUri: "ui://apps/dashboard", visibility: ["app"] },
+    })
   })
 
   it("adds no _meta to a tool without one", async () => {
@@ -163,8 +232,26 @@ describe.each(ERAS)("MCP Apps on the wire (%s)", (_era, modern) => {
 })
 
 describe("createUiResource", () => {
-  it("refuses a URI that is not ui://", () => {
-    expect(() => createUiResource({ html: "", name: "x", uri: "https://example.com/page" })).toThrow("ui://")
+  it.each(["https://example.com/page", "ui://", "ui:///page", "UI://x"])("refuses %s", (uri) => {
+    expect(() => createUiResource({ html: "", name: "x", uri })).toThrow("ui://")
+  })
+
+  it("refuses, at compile time, a page setting on a tool and a tool setting on a page", () => {
+    const page = createUiResource({
+      html: "",
+      name: "x",
+      // @ts-expect-error visibility belongs on the tool
+      ui: { visibility: ["app"] },
+      uri: "ui://apps/x",
+    })
+    const server = createServer({ enableIntrospection: false, name: "t", version: "1.0.0" })
+    server.addTool({
+      // @ts-expect-error csp belongs on the page
+      _meta: { ui: { csp: { connectDomains: [] }, resourceUri: page.uri } },
+      execute: async () => "",
+      name: "t",
+    })
+    expect(page.uri).toBe("ui://apps/x")
   })
 
   it("renders html from a function, given the session", async () => {
@@ -193,8 +280,13 @@ describe("the time-server example's clock page", () => {
     const { CLOCK_HTML, EXT_APPS_CDN, EXT_APPS_VERSION } = await import("../../examples/time-server/src/clock.js")
     expect(CLOCK_HTML).toContain(`${EXT_APPS_CDN}/@modelcontextprotocol/ext-apps@${EXT_APPS_VERSION}/app-with-deps`)
     expect(EXT_APPS_VERSION).toMatch(/^\d+\.\d+\.\d+$/)
-    expect(CLOCK_HTML).not.toContain("innerHTML")
+    ;["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "ontoolresult"].forEach((risky) => {
+      expect(CLOCK_HTML, risky).not.toContain(risky)
+    })
     expect(CLOCK_HTML).toContain("textContent")
+    expect(CLOCK_HTML).toContain('app.addEventListener("toolresult", show)')
+    expect(CLOCK_HTML).toContain('app.callServerTool({ arguments: { timezone }, name: "refresh_clock" })')
+    expect(CLOCK_HTML).toContain("await app.connect()")
     expect(CLOCK_HTML.startsWith("<!doctype html>")).toBe(true)
   })
 })
