@@ -1,6 +1,7 @@
+import type { MiddlewareHandler } from "hono"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { createPageAccess, createServer, type PageAccess } from "../../src/index.js"
+import { createPageAccess, createServer, type PageAccess, type PageGuard } from "../../src/index.js"
 import { createMemoryStore } from "../../src/oauth/stores/memory.js"
 import type { AtomicTokenStore } from "../../src/oauth/stores/types.js"
 import { connectLegacy, connectModern, MCP_URL, rawRequest, withHeader } from "../backend/sdk-clients.js"
@@ -472,5 +473,62 @@ describe("page access config", () => {
     // setup() already mounted it for the dashboard and three routes; one link still opens once.
     const link = await pages.link({ user: "alice" })
     expect((await openLink(server, link)).status).toBe(303)
+  })
+})
+
+// The README's Cloudflare Access recipe is one of these.
+describe("a hand-written page guard", () => {
+  const check: MiddlewareHandler = async (c, next) => {
+    if (c.req.header("x-proxy-token") !== "good") return c.text("Forbidden", 403)
+    c.set("email", "a@example.com")
+    await next()
+  }
+  const guard: PageGuard = {
+    mount: (app) => {
+      app.use("/dashboard/*", check)
+    },
+    path: "/dashboard",
+  }
+  const build = () => {
+    const server = createServer({
+      authenticate: (request) =>
+        request?.headers.get("authorization") === BEARER
+          ? Promise.resolve({ user: "alice" })
+          : Promise.reject(new Error("no token")),
+      dashboardAccess: guard,
+      name: "s",
+      version: "1.0.0",
+    })
+    server.addRoute({ handler: (c) => c.json({ email: c.get("email") }), method: "GET", path: "/dashboard/mine" })
+    server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/dashboard/again", protected: guard })
+    return server
+  }
+  const visit = (path: string, headers: Record<string, string> = {}) =>
+    build().fetch(new Request(`${ORIGIN}${path}`, { headers }))
+
+  it("guards the built-in dashboard and everything under it, and nothing else", async () => {
+    for (const path of ["/dashboard", "/dashboard/mine", "/dashboard/again"]) {
+      expect((await visit(path)).status).toBe(403)
+      expect((await visit(path, { authorization: BEARER })).status).toBe(403)
+      expect((await visit(path, { "x-proxy-token": "good" })).status).toBe(200)
+    }
+    expect((await visit("/health")).status).toBe(200)
+  })
+
+  it("hands the page what it learned, and its token doesn't open /mcp", async () => {
+    const mine = await visit("/dashboard/mine", { "x-proxy-token": "good" })
+    expect(await mine.json()).toEqual({ email: "a@example.com" })
+    const call = await build().fetch(
+      new Request(MCP_URL, {
+        body: JSON.stringify({ id: 1, jsonrpc: "2.0", method: "tools/list" }),
+        headers: {
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+          "x-proxy-token": "good",
+        },
+        method: "POST",
+      }),
+    )
+    expect(call.status).toBe(401)
   })
 })
