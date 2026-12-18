@@ -138,6 +138,31 @@ describe("main entry in workerd (no nodejs_compat)", () => {
       ])
     })
 
+    it("opens a page link from a tool, and the page cookie doesn't reach /mcp", async () => {
+      const client = await connectModern(authed, MCP_URL)
+      const made = (await client.callTool({ arguments: {}, name: "open-pages" })) as CallResult
+      const link = new URL(made.content[0]?.text ?? "")
+      expect(link.pathname).toBe("/pages/_open")
+      expect((await worker.fetch(new Request(link))).status).toBe(200)
+      // Redirects left for the test to read: following the 303 would drop the cookie it sets.
+      const open = () =>
+        mf.dispatchFetch("http://w/pages/_open", {
+          body: new URLSearchParams({ t: link.searchParams.get("t") ?? "" }).toString(),
+          headers: { "content-type": "application/x-www-form-urlencoded", origin: "http://w" },
+          method: "POST",
+          redirect: "manual",
+        } as never)
+      const opened = await open()
+      expect(opened.status).toBe(303)
+      expect(opened.headers.get("location")).toBe("/pages")
+      expect((await open()).status).toBe(410)
+      const cookie = (opened.headers.get("set-cookie") ?? "").split(";")[0] ?? ""
+      const page = await worker.fetch(new Request("http://w/pages", { headers: { cookie } }))
+      expect(await page.json()).toEqual({ user: "u" })
+      expect((await worker.fetch(new Request("http://w/pages"))).status).toBe(401)
+      expect((await worker.fetch(rawRequest("tools/list", {}, { headers: { cookie }, modern: true }))).status).toBe(401)
+    })
+
     it("reports the edge runtime from the info tool", async () => {
       const client = await connectModern(authed, MCP_URL)
       const info = (await client.callTool({ arguments: {}, name: "info" })) as CallResult

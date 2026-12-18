@@ -1,6 +1,7 @@
 import type { Hono } from "hono"
 
 import { createAuthMiddleware } from "../auth/index.js"
+import { checkGuarded, isPageGuard } from "../pages/access.js"
 import type { ArtifactAuthenticate, ArtifactConfig } from "./types.js"
 
 export const registerArtifacts = (
@@ -9,7 +10,10 @@ export const registerArtifacts = (
   authenticate?: ArtifactAuthenticate,
 ): void => {
   artifacts.forEach((artifact) => {
-    if (artifact.protected) {
+    if (isPageGuard(artifact.protected)) {
+      checkGuarded(artifact.protected, artifact.path)
+      artifact.protected.mount(app)
+    } else if (artifact.protected) {
       app.use(artifact.path, createAuthMiddleware({ authenticate }))
     }
 

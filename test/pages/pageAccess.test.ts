@@ -1,0 +1,346 @@
+import { afterEach, describe, expect, it, vi } from "vitest"
+
+import { createPageAccess, createServer, type PageAccess } from "../../src/index.js"
+import { createMemoryStore } from "../../src/oauth/stores/memory.js"
+import type { AtomicTokenStore } from "../../src/oauth/stores/types.js"
+import { connectLegacy, connectModern, MCP_URL, rawRequest, withHeader } from "../backend/sdk-clients.js"
+
+const ORIGIN = MCP_URL.origin
+type Viewer = { user: string }
+type Session = { accessToken: string; user: string }
+
+const BEARER = "Bearer good"
+
+/** A server whose `/mcp` takes a bearer token, with the built-in dashboard and two routes behind page links. */
+const setup = (store: AtomicTokenStore = createMemoryStore(), lifetimes: { link?: number; session?: number } = {}) => {
+  const pages: PageAccess<Viewer> = createPageAccess<Viewer>({
+    baseUrl: ORIGIN,
+    linkLifetime: lifetimes.link,
+    path: "/dashboard",
+    sessionLifetime: lifetimes.session,
+    store,
+  })
+  const server = createServer<Session>({
+    authenticate: (request) =>
+      request?.headers.get("authorization") === BEARER
+        ? Promise.resolve({ accessToken: "provider-secret", user: "alice" })
+        : Promise.reject(new Error("no token")),
+    dashboardAccess: pages,
+    enableIntrospection: false,
+    name: "pages-server",
+    version: "1.0.0",
+  })
+  server.addTool({
+    execute: async (_args, context) => pages.link({ user: context.session?.user ?? "nobody" }),
+    name: "open_dashboard",
+  })
+  server.addRoute({
+    handler: (c) => c.json({ viewer: pages.viewer(c).orUndefined() ?? null }),
+    method: "GET",
+    path: "/dashboard/data",
+    protected: pages,
+  })
+  server.addRoute({
+    handler: (c) => c.json({ saved: true }),
+    method: "POST",
+    path: "/dashboard/save",
+    protected: pages,
+  })
+  server.addRoute({
+    handler: async (c) => {
+      await pages.end(c)
+      return c.text("signed out")
+    },
+    method: "POST",
+    path: "/dashboard/sign-out",
+    protected: pages,
+  })
+  return { pages, server, store }
+}
+
+type Server = ReturnType<typeof setup>["server"]
+
+const tokenOf = (link: string): string => new URL(link).searchParams.get("t") ?? ""
+
+/** `origin` null sends no Origin header. */
+const openLink = (server: Server, link: string, origin: string | null = ORIGIN): Promise<Response> =>
+  server.fetch(
+    new Request(`${ORIGIN}/dashboard/_open`, {
+      body: new URLSearchParams({ t: tokenOf(link) }),
+      headers: origin === null ? {} : { origin },
+      method: "POST",
+    }),
+  )
+
+/** The `name=value` pair a `Set-Cookie` header sets. */
+const cookiePair = (response: Response): string => (response.headers.get("set-cookie") ?? "").split(";")[0] ?? ""
+
+const signIn = async (server: Server, pages: PageAccess<Viewer>): Promise<string> =>
+  cookiePair(await openLink(server, await pages.link({ user: "alice" })))
+
+const get = (server: Server, path: string, headers: Record<string, string> = {}): Promise<Response> =>
+  server.fetch(new Request(`${ORIGIN}${path}`, { headers }))
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe("page links", () => {
+  it("a tool call makes a link, and opening it leads to the dashboard", async () => {
+    const { server } = setup()
+    const client = await connectModern(withHeader(server, "authorization", BEARER))
+    const result = await client.callTool({ arguments: {}, name: "open_dashboard" })
+    const link = (result.content as ReadonlyArray<{ text: string }>)[0]?.text ?? ""
+    expect(link).toMatch(new RegExp(`^${ORIGIN}/dashboard/_open\\?t=[A-Za-z0-9_-]{43}$`))
+
+    const opened = await openLink(server, link)
+    expect(opened.status).toBe(303)
+    expect(opened.headers.get("location")).toBe("/dashboard")
+    expect(opened.headers.get("referrer-policy")).toBe("no-referrer")
+
+    const page = await get(server, "/dashboard", { cookie: cookiePair(opened) })
+    expect(page.status).toBe(200)
+    expect(await page.text()).toContain("pages-server")
+    expect(page.headers.get("cache-control")).toBe("no-store")
+
+    const data = await get(server, "/dashboard/data", { cookie: cookiePair(opened) })
+    expect(await data.json()).toEqual({ viewer: { user: "alice" } })
+  })
+
+  it("sets an HttpOnly, SameSite=Lax cookie scoped to the path, Secure on https", async () => {
+    const { pages, server } = setup()
+    const header = (await openLink(server, await pages.link({ user: "alice" }))).headers.get("set-cookie") ?? ""
+    expect(header).toMatch(/^somamcp-page-dashboard=[A-Za-z0-9_-]{43}; /)
+    expect(header).toContain("; Max-Age=3600")
+    expect(header).toContain("; Path=/dashboard")
+    expect(header).toContain("; HttpOnly")
+    expect(header).toContain("; SameSite=Lax")
+    expect(header).not.toContain("Secure")
+
+    const store = createMemoryStore()
+    const secure = createPageAccess<Viewer>({ baseUrl: "https://mcp.example.com", path: "/board", store })
+    const app = createServer({ enableIntrospection: false, name: "s", version: "1.0.0" })
+    app.addRoute({ handler: (c) => c.text("ok"), method: "GET", path: "/board", protected: secure })
+    const response = await app.fetch(
+      new Request("https://mcp.example.com/board/_open", {
+        body: new URLSearchParams({ t: tokenOf(await secure.link({ user: "a" })) }),
+        headers: { origin: "https://mcp.example.com" },
+        method: "POST",
+      }),
+    )
+    expect(response.headers.get("set-cookie")).toMatch(/^__Secure-somamcp-page-board=.*; Secure$/)
+  })
+
+  it("the page cookie never authenticates /mcp, on either protocol revision", async () => {
+    const { pages, server } = setup()
+    const cookie = await signIn(server, pages)
+    expect((await get(server, "/dashboard", { cookie })).status).toBe(200)
+
+    for (const modern of [true, false]) {
+      const response = await server.fetch(
+        rawRequest(
+          modern ? "tools/list" : "initialize",
+          modern
+            ? {}
+            : { capabilities: {}, protocolVersion: "2025-06-18", clientInfo: { name: "x", version: "1.0.0" } },
+          {
+            headers: { cookie },
+            modern,
+          },
+        ),
+      )
+      expect(response.status).toBe(401)
+    }
+    await expect(connectModern(withHeader(server, "cookie", cookie))).rejects.toThrow()
+    await expect(connectLegacy(withHeader(server, "cookie", cookie))).rejects.toThrow()
+  })
+
+  it("a bearer token doesn't open a page behind page links", async () => {
+    const { server } = setup()
+    expect((await get(server, "/dashboard", { authorization: BEARER })).status).toBe(401)
+    expect((await get(server, "/dashboard/data", { authorization: BEARER })).status).toBe(401)
+  })
+
+  it("GET and HEAD on a link show a button and leave the link usable", async () => {
+    const { pages, server } = setup()
+    const link = await pages.link({ user: "alice" })
+    const shown = await server.fetch(new Request(link))
+    expect(shown.status).toBe(200)
+    const html = await shown.text()
+    expect(html).toContain('<form method="post" action="/dashboard/_open">')
+    expect(html).toContain(`value="${tokenOf(link)}"`)
+    expect(html).not.toContain("<script")
+    expect(shown.headers.get("content-security-policy")).toContain("form-action 'self'")
+    expect(shown.headers.get("referrer-policy")).toBe("no-referrer")
+    expect((await server.fetch(new Request(link, { method: "HEAD" }))).status).toBe(200)
+    expect((await server.fetch(new Request(link))).status).toBe(200)
+    expect((await openLink(server, link)).status).toBe(303)
+  })
+
+  it("a link opens once", async () => {
+    const { pages, server } = setup()
+    const link = await pages.link({ user: "alice" })
+    expect((await openLink(server, link)).status).toBe(303)
+    expect((await openLink(server, link)).status).toBe(410)
+    expect((await server.fetch(new Request(link))).status).toBe(410)
+  })
+
+  it("two opens of one link at once start one session", async () => {
+    const { pages, server } = setup()
+    const link = await pages.link({ user: "alice" })
+    const statuses = (await Promise.all([openLink(server, link), openLink(server, link)])).map((r) => r.status)
+    expect(statuses.sort()).toEqual([303, 410])
+  })
+
+  it("refuses an open posted from another site, or with no Origin, and the link survives", async () => {
+    const { pages, server } = setup()
+    const link = await pages.link({ user: "alice" })
+    expect((await openLink(server, link, "https://evil.example")).status).toBe(403)
+    expect((await openLink(server, link, null)).status).toBe(403)
+    expect((await openLink(server, link, "null")).status).toBe(403)
+    expect((await openLink(server, link)).status).toBe(303)
+  })
+
+  it("refuses a made-up or missing token", async () => {
+    const { server } = setup()
+    expect((await openLink(server, `${ORIGIN}/dashboard/_open?t=nope`)).status).toBe(410)
+    expect((await get(server, "/dashboard/_open")).status).toBe(410)
+    const empty = await server.fetch(
+      new Request(`${ORIGIN}/dashboard/_open`, {
+        body: new URLSearchParams(),
+        headers: { origin: ORIGIN },
+        method: "POST",
+      }),
+    )
+    expect(empty.status).toBe(410)
+  })
+
+  it("an expired link is refused", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    const { pages, server } = setup(createMemoryStore(), { link: 60 })
+    const link = await pages.link({ user: "alice" })
+    vi.advanceTimersByTime(61_000)
+    expect((await openLink(server, link)).status).toBe(410)
+  })
+
+  it("an expired page session is refused", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    const { pages, server } = setup(createMemoryStore(), { session: 120 })
+    const cookie = await signIn(server, pages)
+    vi.advanceTimersByTime(60_000)
+    expect((await get(server, "/dashboard", { cookie })).status).toBe(200)
+    vi.advanceTimersByTime(61_000)
+    expect((await get(server, "/dashboard", { cookie })).status).toBe(401)
+  })
+
+  it("guards the path and everything under it, and nothing beside it", async () => {
+    const { server } = setup()
+    server.addRoute({ handler: (c) => c.text("public"), method: "GET", path: "/dashboardish" })
+    expect((await get(server, "/dashboard")).status).toBe(401)
+    expect((await get(server, "/dashboard/data")).status).toBe(401)
+    expect((await get(server, "/dashboard/anything/else")).status).toBe(401)
+    expect((await get(server, "/dashboardish")).status).toBe(200)
+    const refused = await get(server, "/dashboard")
+    expect(await refused.text()).toContain("Open this page from the chat")
+  })
+
+  it("a state change under the guard must come from the server's own pages", async () => {
+    const { pages, server } = setup()
+    const cookie = await signIn(server, pages)
+    const save = (origin?: string) =>
+      server.fetch(
+        new Request(`${ORIGIN}/dashboard/save`, {
+          headers: { cookie, ...(origin === undefined ? {} : { origin }) },
+          method: "POST",
+        }),
+      )
+    expect((await save(ORIGIN)).status).toBe(200)
+    expect((await save("https://evil.example")).status).toBe(403)
+    expect((await save()).status).toBe(403)
+  })
+
+  it("end() signs the browser out", async () => {
+    const { pages, server } = setup()
+    const cookie = await signIn(server, pages)
+    const out = await server.fetch(
+      new Request(`${ORIGIN}/dashboard/sign-out`, { headers: { cookie, origin: ORIGIN }, method: "POST" }),
+    )
+    expect(out.status).toBe(200)
+    expect(out.headers.get("set-cookie")).toMatch(/^somamcp-page-dashboard=; Max-Age=0; Path=\/dashboard/)
+    expect((await get(server, "/dashboard", { cookie })).status).toBe(401)
+  })
+
+  it("keeps hashes, so the store holds no working link or cookie", async () => {
+    const saved: Array<string> = []
+    const inner = createMemoryStore()
+    const store: AtomicTokenStore = {
+      ...inner,
+      save: (key, value, ttl) => {
+        saved.push(key)
+        return inner.save(key, value, ttl)
+      },
+    }
+    const { pages, server } = setup(store)
+    const link = await pages.link({ user: "alice" })
+    const cookie = cookiePair(await openLink(server, link))
+    const secrets = [tokenOf(link), cookie.split("=")[1] ?? ""]
+    expect(saved).toHaveLength(2)
+    expect(saved[0]).toMatch(/^page-link:[0-9a-f]{64}$/)
+    expect(saved[1]).toMatch(/^page-session:[0-9a-f]{64}$/)
+    secrets.forEach((secret) => saved.forEach((key) => expect(key).not.toContain(secret)))
+  })
+})
+
+describe("page access config", () => {
+  const store = createMemoryStore()
+
+  it.each(["mcp.example.com", "https://mcp.example.com/", "https://mcp.example.com/base", "ftp://x.example"])(
+    "refuses baseUrl %s",
+    (baseUrl) => {
+      expect(() => createPageAccess({ baseUrl, path: "/dashboard", store })).toThrow(/baseUrl must be an origin/)
+    },
+  )
+
+  it.each(["/", "/dashboard/", "/a//b", "/a b", "/a?x"])("refuses path %s", (path) => {
+    expect(() => createPageAccess({ baseUrl: ORIGIN, path: path as `/${string}`, store })).toThrow(/path must be/)
+  })
+
+  it.each([0, -1, 1.5])("refuses lifetime %s", (seconds) => {
+    expect(() => createPageAccess({ baseUrl: ORIGIN, linkLifetime: seconds, path: "/d", store })).toThrow(/lifetimes/)
+    expect(() => createPageAccess({ baseUrl: ORIGIN, path: "/d", sessionLifetime: seconds, store })).toThrow(
+      /lifetimes/,
+    )
+  })
+
+  it.each(["/other", "/dashboardish", "/dashboard/_open", "/dashboard//x", "https://evil.example/dashboard"])(
+    "refuses a link to %s",
+    async (to) => {
+      const pages = createPageAccess<Viewer>({ baseUrl: ORIGIN, path: "/dashboard", store })
+      await expect(pages.link({ user: "a" }, to)).rejects.toThrow(/must open \/dashboard/)
+    },
+  )
+
+  it("a link can open a page under the path", async () => {
+    const { pages, server } = setup()
+    const opened = await openLink(server, await pages.link({ user: "a" }, "/dashboard/data"))
+    expect(opened.headers.get("location")).toBe("/dashboard/data")
+  })
+
+  it("refuses a guarded route or dashboard outside the guard's path", () => {
+    const pages = createPageAccess<Viewer>({ baseUrl: ORIGIN, path: "/board", store })
+    const server = createServer({ enableDashboard: false, enableIntrospection: false, name: "s", version: "1.0.0" })
+    expect(() =>
+      server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/elsewhere", protected: pages }),
+    ).toThrow(/must sit under that path/)
+    expect(() =>
+      createServer({ dashboardAccess: pages, enableIntrospection: false, name: "s", version: "1.0.0" }),
+    ).toThrow(/must sit under that path/)
+  })
+
+  it("a guard covering several routes mounts once", async () => {
+    const { pages, server } = setup()
+    // setup() already mounted it for the dashboard and three routes; one link still opens once.
+    const link = await pages.link({ user: "alice" })
+    expect((await openLink(server, link)).status).toBe(303)
+  })
+})

@@ -5,6 +5,7 @@ import type { ArtifactConfig } from "./artifacts/types.js"
 import type { BackendFactory, BackendSession } from "./backend/adapter.js"
 import type { BuildInfo, RuntimeInfo } from "./buildInfo.js"
 import type { GatewayConfig, GatewayManagerFactory, GatewayManagerInstance } from "./gateway/types.js"
+import type { PageGuard } from "./pages/access.js"
 import type { TelemetryCollector, ToolCaptureConfig } from "./telemetry/TelemetryCollector.js"
 import type {
   Prompt,
@@ -30,6 +31,11 @@ export type SomaServerOptions<T extends SessionAuth = SessionAuth> = ServerConfi
   /** Options for the backend; the SDK backends take `SdkBackendOptions`. */
   backendOptions?: Record<string, unknown>
   build?: BuildInfo
+  /**
+   * Opens the built-in `/dashboard` with page links, from `createPageAccess` with a `path` of
+   * `/dashboard` or above it, instead of the bearer token `authenticate` reads.
+   */
+  dashboardAccess?: PageGuard
   enableDashboard?: boolean
   enableHealthEndpoint?: boolean
   enableInfoEndpoint?: boolean

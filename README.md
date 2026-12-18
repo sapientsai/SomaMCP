@@ -23,6 +23,7 @@ The main entry, `somamcp`, uses web-standard APIs only, so it runs on Cloudflare
 - **Agent feedback tool** — `createFeedbackTool` posts agent-reported issues to GitHub or any webhook, with automatic credential/PII redaction
 - **HTTP dashboard** — auto-generated overview at `/dashboard` (protected)
 - **Pages inside the chat (MCP Apps)** — `createUiResource` serves a `ui://` page that clients supporting the extension draw in the conversation; see [Pages Inside the Chat](#pages-inside-the-chat-mcp-apps)
+- **Pages in a browser tab** — `createPageAccess` gives a tool a single-use link that opens a page, the dashboard included, with a cookie of its own that never reaches `/mcp`; see [Pages in a Browser Tab](#pages-in-a-browser-tab)
 - **Functional style** — powered by [functype](https://github.com/jordanburke/functype) (`Ref`, `Try`, `Either`)
 
 ## Installation
@@ -596,6 +597,49 @@ server.addTool({
 - **Building the page:** an interactive page uses the extension's `App` client (`addEventListener("toolresult", …)`, `callServerTool`). Bundle it into one file with Vite and `vite-plugin-singlefile`, or load a pinned CDN build that `csp.resourceDomains` allows, as the time-server example does (`examples/time-server/src/clock.ts`). Write tool results with `textContent`, not `innerHTML`.
 - **Not yet:** somamcp doesn't read the client's `capabilities.extensions`, so it lists page-linked tools to every client; have each return text as well. Gateways don't pass a remote server's pages through.
 
+## Pages in a Browser Tab
+
+A browser tab doesn't carry the user's MCP bearer token, so a page there needs a way of its own to know who is looking. `createPageAccess` gives it one: a tool, which is already signed in, makes a link; opening the link trades it for a cookie that reaches only the page's path.
+
+```typescript
+import { createPageAccess, createServer } from "somamcp"
+import { createMemoryStore } from "somamcp/oauth"
+
+// Who is looking, as the tool records it. Keep it to what the page needs.
+type Viewer = { user: string }
+
+const pages = createPageAccess<Viewer>({
+  baseUrl: "https://mcp.example.com", // the public origin; links never use the Host header
+  path: "/dashboard", // this path and everything under it
+  store: createMemoryStore(), // on Workers, use createDurableObjectStore from somamcp/cloudflare
+})
+
+const server = createServer({ name: "my-server", version: "1.0.0", auth, dashboardAccess: pages })
+
+server.addTool({
+  name: "open_dashboard",
+  description: "A link that opens this server's dashboard in a browser",
+  execute: async (_args, context) => pages.link({ user: String(context.session?.claims.sub) }),
+})
+
+server.addRoute({
+  method: "GET",
+  path: "/dashboard/mine",
+  protected: pages,
+  handler: (c) => c.json({ viewer: pages.viewer(c).orUndefined() }),
+})
+```
+
+- **`protected: pages`** works on any artifact or route whose path sits under `path`, and `dashboardAccess: pages` puts the built-in `/dashboard` behind it. somamcp throws at registration for a path outside the guard.
+- **The cookie never authenticates `/mcp`.** Pages are checked by the guard, not by `authenticate`, so a website can't make tool calls from a browser that opened a page. A bearer token, in turn, doesn't open a guarded page.
+- **A link works once,** and for `linkLifetime` seconds (default 300). The store's atomic `take` makes sure two opens of one link start one session.
+- **Opening a link takes a click.** A GET shows a button that posts the token back; only the post uses the link up, so a chat client or link preview that fetches the URL doesn't spend it. The post must come from `baseUrl` (its `Origin` header), and its answer is a 303 to the page, so the token leaves the address bar. The pages send `Referrer-Policy: no-referrer` and no scripts.
+- **The cookie** is `HttpOnly`, `SameSite=Lax`, scoped to `path`, `Secure` (with the `__Secure-` prefix) when `baseUrl` is https, and lasts `sessionLifetime` seconds (default 3600) without renewing itself. `pages.end(c)` signs the browser out.
+- **State changes** (any method but GET, HEAD and OPTIONS) under the guard must come from `baseUrl` too, or get a 403.
+- **What the page knows** is the `viewer` the tool passed to `link`, as JSON. Never pass `context.session` whole: it may hold the provider's tokens, and the store keeps the viewer as written. The store holds only hashes of links and cookies.
+- **Revoking a user** in the OAuth server (`revokeUser`) doesn't end their page sessions; they run out after `sessionLifetime`. Keep it short where that matters.
+- **The store** needs an atomic `take`: `createMemoryStore` from `somamcp/oauth` keeps one process's links, and only one isolate's on Workers, where a link made in one isolate may not open in another. Use `createDurableObjectStore` from `somamcp/cloudflare` there. The OAuth server's store can be shared: page keys start with `page-link:` and `page-session:`.
+
 ## Telemetry
 
 Telemetry is opt-in via the `telemetry` option. Every tool/resource/prompt call is automatically wrapped with timing, error classification, and optional input/output capture.
@@ -937,6 +981,11 @@ somamcp 2.0 drops FastMCP. If you need FastMCP, stay on somamcp `^1.5`, which ha
 
 - `createUiResource`, `MCP_APP_MIME_TYPE`
 - Types: `UiResourceConfig`, `UiResourceMeta`, `UiResourceCsp`, `ResourceMeta`, `ToolUiMeta`, `ToolVisibility`
+
+**Pages in a browser tab**
+
+- `createPageAccess`
+- Types: `PageAccess`, `PageAccessConfig`, `PageGuard`
 
 **Build info**
 
