@@ -56,6 +56,7 @@ export type {
   Resource,
   ResourceContent,
   ResourceLink,
+  ResourceMeta,
   ResourceResult,
   ResourceTemplate,
   ResourceTemplateArgument,
@@ -66,6 +67,10 @@ export type {
   TextContent,
   Tool,
   ToolAnnotations,
+  ToolUiMeta,
+  ToolVisibility,
+  UiResourceCsp,
+  UiResourceMeta,
   UserErrorOptions,
 } from "./types/index.js"
 export type {
@@ -86,6 +91,10 @@ export { UserError } from "./types/index.js"
 // Auth helpers (for `authenticate` callbacks + custom middleware)
 export type { Authenticate, AuthMiddlewareConfig, OnUnauthorized } from "./auth/index.js"
 export { createAuthMiddleware, getRequestHeader, requireAuth, requireScopes } from "./auth/index.js"
+
+// MCP Apps: pages drawn inside the chat
+export type { UiResourceConfig } from "./apps/index.js"
+export { createUiResource, MCP_APP_MIME_TYPE } from "./apps/index.js"
 
 // Content helpers
 export type { ContentInput } from "./content/index.js"

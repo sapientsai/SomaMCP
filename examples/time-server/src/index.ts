@@ -1,5 +1,7 @@
-import { createServer } from "somamcp/node"
+import { createServer, createUiResource } from "somamcp/node"
 import { z } from "zod"
+
+import { CLOCK_HTML, EXT_APPS_CDN } from "./clock.js"
 
 const formatInZone = (date: Date, timezone: string): string => {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -38,6 +40,50 @@ server.addTool({
       timezone: zone,
     })
   },
+})
+
+// An MCP App: `show_clock` names the page, and a client that shows pages draws it inside the
+// conversation. Others still get the JSON text. `refresh_clock` is for the page alone, so the
+// client hides it from the agent; the server lists it anyway, or the page could not call it.
+const clockPage = createUiResource({
+  description: "A clock for one timezone, with a refresh button",
+  html: CLOCK_HTML,
+  name: "Clock",
+  ui: { csp: { resourceDomains: [EXT_APPS_CDN] }, prefersBorder: true },
+  uri: "ui://time-server/clock",
+})
+server.addResource(clockPage)
+
+const timeIn = (timezone: string | undefined): string => {
+  const now = new Date()
+  const zone = timezone ?? "UTC"
+  return JSON.stringify({
+    epochMs: now.getTime(),
+    iso: now.toISOString(),
+    local: formatInZone(now, zone),
+    timezone: zone,
+  })
+}
+const timezoneParameter = z.object({
+  timezone: z.string().optional().describe("IANA timezone identifier, e.g. 'America/New_York'. Defaults to UTC."),
+})
+
+server.addTool({
+  name: "show_clock",
+  description: "Show a clock for a timezone. Clients that support MCP Apps draw it as a page.",
+  parameters: timezoneParameter,
+  annotations: { readOnlyHint: true },
+  _meta: { ui: { resourceUri: clockPage.uri } },
+  execute: async ({ timezone }) => timeIn(timezone),
+})
+
+server.addTool({
+  name: "refresh_clock",
+  description: "Read the time again for the clock page.",
+  parameters: timezoneParameter,
+  annotations: { readOnlyHint: true },
+  _meta: { ui: { resourceUri: clockPage.uri, visibility: ["app"] } },
+  execute: async ({ timezone }) => timeIn(timezone),
 })
 
 server.addTool({

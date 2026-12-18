@@ -22,6 +22,7 @@ The main entry, `somamcp`, uses web-standard APIs only, so it runs on Cloudflare
 - **Method-aware protected routes** — `addRoute({ method, path, protected, handler })` for custom `POST`/`PUT`/etc. endpoints behind the same `authenticate` gate
 - **Agent feedback tool** — `createFeedbackTool` posts agent-reported issues to GitHub or any webhook, with automatic credential/PII redaction
 - **HTTP dashboard** — auto-generated overview at `/dashboard` (protected)
+- **Pages inside the chat (MCP Apps)** — `createUiResource` serves a `ui://` page that clients supporting the extension draw in the conversation; see [Pages Inside the Chat](#pages-inside-the-chat-mcp-apps)
 - **Functional style** — powered by [functype](https://github.com/jordanburke/functype) (`Ref`, `Try`, `Either`)
 
 ## Installation
@@ -556,6 +557,45 @@ server.addTool({
 })
 ```
 
+## Pages Inside the Chat (MCP Apps)
+
+A tool can show its result as a page that the client draws inside the conversation, through the [MCP Apps](https://apps.extensions.modelcontextprotocol.io/api/) extension (`io.modelcontextprotocol/ui`). The page is a `ui://` resource; the tool names it in `_meta.ui.resourceUri`.
+
+```typescript
+import { createServer, createUiResource } from "somamcp"
+
+const board = createUiResource({
+  uri: "ui://my-server/board",
+  name: "Board",
+  html: BOARD_HTML, // one HTML document, or (session) => string | Promise<string>
+  ui: { csp: { resourceDomains: ["https://unpkg.com"] }, prefersBorder: true },
+})
+server.addResource(board)
+
+server.addTool({
+  name: "show_board",
+  description: "Show the board",
+  _meta: { ui: { resourceUri: board.uri } },
+  execute: async () => JSON.stringify(await loadBoard()), // text for clients that show no pages
+})
+
+server.addTool({
+  name: "refresh_board",
+  description: "For the board page's refresh button",
+  _meta: { ui: { resourceUri: board.uri, visibility: ["app"] } },
+  execute: async () => JSON.stringify(await loadBoard()),
+})
+```
+
+- **`createUiResource`** sets the MIME type clients look for (`text/html;profile=mcp-app`, exported as `MCP_APP_MIME_TYPE`), and sends `ui` both in `resources/list` and on the `resources/read` item, because clients may read either. It throws on a URI that isn't `ui://`.
+- **`ui`** takes `csp` (`connectDomains`, `resourceDomains`, `frameDomains`, `baseUriDomains`), `permissions`, `domain` and `prefersBorder`. The client blocks every origin the page doesn't list. Keys somamcp doesn't type yet, such as the draft spec's display modes, pass through as written.
+- **Any resource or template** can carry `_meta` itself, and so can each result its `load` returns; somamcp sends them as given.
+- **`tools/list`** fills `_meta.ui.resourceUri` and the older flat key `_meta["ui/resourceUri"]` each from the other when only one is set, as the extension's own `registerAppTool` does, so a client that reads either finds the page.
+- **Sign-in:** the page has no credentials of its own. Its tool calls go through the client, over the user's MCP session, so `authenticate`, `canAccess` and `requiredScopes` apply to them as to any call.
+- **`visibility: ["app"]`** asks the client to hide a tool from the agent and let only the page call it. The client enforces it, not the server, which can't tell the two kinds of call apart, and still lists the tool so the page can call it. Keep access rules in `canAccess` and `requiredScopes`.
+- **Building the page:** an interactive page uses the extension's `App` client (`ontoolresult`, `callServerTool`). Bundle it into one file with Vite and `vite-plugin-singlefile`, or load a pinned CDN build that `csp.resourceDomains` allows, as the time-server example does (`examples/time-server/src/clock.ts`). Write tool results with `textContent`, not `innerHTML`.
+- **Not yet:** somamcp doesn't read the client's `capabilities.extensions`, so it lists page-linked tools to every client; have each return text as well. Gateways don't pass a remote server's pages through.
+
 ## Telemetry
 
 Telemetry is opt-in via the `telemetry` option. Every tool/resource/prompt call is automatically wrapped with timing, error classification, and optional input/output capture.
@@ -892,6 +932,11 @@ somamcp 2.0 drops FastMCP. If you need FastMCP, stay on somamcp `^1.5`, which ha
 **Primitives** (somamcp-owned, no SDK types leak through)
 
 - `Tool`, `Resource`, `Prompt`, `Context`, `Content`, `ContentResult`, `SessionAuth`, `UserError` (and `UserErrorOptions`)
+
+**MCP Apps**
+
+- `createUiResource`, `MCP_APP_MIME_TYPE`
+- Types: `UiResourceConfig`, `UiResourceMeta`, `UiResourceCsp`, `ResourceMeta`, `ToolUiMeta`, `ToolVisibility`
 
 **Build info**
 

@@ -69,6 +69,7 @@ export const toReadResult = (
   defaults: { mimeType?: string; uri: string },
 ): ReadResourceResult => ({
   contents: (Array.isArray(loaded) ? loaded : [loaded]).map((r) => ({
+    ...(r._meta ? { _meta: r._meta } : {}),
     mimeType: r.mimeType ?? defaults.mimeType,
     uri: r.uri ?? defaults.uri,
     ...("blob" in r ? { blob: r.blob } : { text: r.text }),

@@ -1,10 +1,10 @@
 // A Worker built from the main entry, for workerd.test.ts. It touches what a real
-// server does on Workers: auth, schemas, content helpers, errors, resources, the
-// info tool, and the health route.
+// server does on Workers: auth, schemas, content helpers, errors, resources, an
+// MCP App page, the info tool, and the health route.
 import type { ExecutionContext } from "hono"
 import { z } from "zod"
 
-import { createServer, getRequestHeader, imageContent, UserError } from "../../src/index.js"
+import { createServer, createUiResource, getRequestHeader, imageContent, UserError } from "../../src/index.js"
 
 const server = createServer<{ user: string }>({
   authenticate: (request) =>
@@ -62,6 +62,16 @@ server.addResource({
   name: "memo",
   uri: "memo://a",
 })
+
+// An MCP App page, rendered per session, and the tool that shows it.
+const board = createUiResource<{ user: string }>({
+  html: (session) => `<!doctype html><p>board for ${session?.user ?? "nobody"}</p>`,
+  name: "Board",
+  ui: { csp: { resourceDomains: ["https://unpkg.com"] }, prefersBorder: true },
+  uri: "ui://worker/board",
+})
+server.addResource(board)
+server.addTool({ _meta: { ui: { resourceUri: board.uri } }, execute: async () => "board shown", name: "show-board" })
 
 export default {
   fetch: (request: Request, env: object, ctx: ExecutionContext): Promise<Response> => server.fetch(request, env, ctx),
