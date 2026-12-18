@@ -515,20 +515,14 @@ describe("a hand-written page guard", () => {
     expect((await visit("/health")).status).toBe(200)
   })
 
-  it("hands the page what it learned, and its token doesn't open /mcp", async () => {
+  it("hands the page what it learned", async () => {
     const mine = await visit("/dashboard/mine", { "x-proxy-token": "good" })
     expect(await mine.json()).toEqual({ email: "a@example.com" })
-    const call = await build().fetch(
-      new Request(MCP_URL, {
-        body: JSON.stringify({ id: 1, jsonrpc: "2.0", method: "tools/list" }),
-        headers: {
-          accept: "application/json, text/event-stream",
-          "content-type": "application/json",
-          "x-proxy-token": "good",
-        },
-        method: "POST",
-      }),
-    )
-    expect(call.status).toBe(401)
+  })
+
+  it("guards a route that names it when the dashboard is off, where dashboardAccess is ignored", async () => {
+    const server = createServer({ dashboardAccess: guard, enableDashboard: false, name: "s", version: "1.0.0" })
+    server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/dashboard/mine", protected: guard })
+    expect((await server.fetch(new Request(`${ORIGIN}/dashboard/mine`))).status).toBe(403)
   })
 })

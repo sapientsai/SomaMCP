@@ -631,7 +631,7 @@ server.addRoute({
 ```
 
 - **`protected: pages`** works on any artifact or route whose path sits under `path`, and `dashboardAccess: pages` puts the built-in `/dashboard` behind it. somamcp throws at registration for a path outside the guard.
-- **`dashboardAccess` changes who sees the dashboard.** Without it, `/dashboard` asks `authenticate`. With it, anyone the guard lets in sees the dashboard's whole list: every tool, including those `canAccess` hides from them, the resources and prompts, and the gateways with their addresses. Give links only to people who should see that, or set `enableDashboard: false` and guard a page of your own.
+- **`dashboardAccess` changes who sees the dashboard.** Without it, `/dashboard` asks `authenticate`. With it, anyone the guard lets in sees the dashboard's whole list: every tool, including those `canAccess` hides from them, the resources and prompts, and the gateways with their addresses. Give links only to people who should see that, or set `enableDashboard: false` and put `protected: pages` on pages of your own. `dashboardAccess` does nothing when `enableDashboard` is `false`, so on its own it guards nothing then.
 - **The cookie never authenticates `/mcp`.** Pages are checked by the guard, not by `authenticate`, so a website can't make tool calls from a browser that opened a page. A bearer token, in turn, doesn't open a guarded page.
 - **`pages.link(viewer, to)`** opens a page under `path`, such as `/dashboard/item?id=1`; without `to` it opens `path`.
 - **A link works once,** and for `linkLifetime` seconds (default 300). The store's atomic `take` makes sure two opens of one link start one session.
@@ -694,7 +694,8 @@ const server = createServer({ name: "my-server", version: "1.0.0", auth, dashboa
 server.addRoute({
   method: "GET",
   path: "/dashboard/mine",
-  handler: (c) => c.json({ email: c.get("email") }), // everything under /dashboard is already checked
+  protected: access, // on every page, so none depends on the dashboard being enabled
+  handler: (c) => c.json({ email: c.get("email") }),
 })
 ```
 
@@ -702,7 +703,7 @@ server.addRoute({
 - **Give the Access application the page's path,** such as `mcp.example.com/dashboard`, not the whole host or the whole Worker. Otherwise MCP clients meet Access's sign-in instead of your server's, on `/mcp` and the OAuth routes. `/dashboard/*` [doesn't cover `/dashboard` itself](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/). A path Access misses is refused by the server, not left open.
 - **Access's policy decides who gets in,** and all of them see the whole dashboard, as above. For a narrower page, check `c.get("email")` in its handler. A service token has no email, so it's `undefined` there.
 - **Set the cookie to `HttpOnly` and `SameSite=Lax`** in the application's [cookie settings](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/). Both are off by default.
-- **Guard first.** `dashboardAccess`, and `protected` on an artifact, add the guard when the server is created. For a path guarded only through `addRoute`, add the route with `protected: access` before any other under that path: unlike `createPageAccess`, this guard doesn't notice one it missed.
+- **Put `protected: access` on every page under the path.** A page without it is guarded only if the guard was added first, by `dashboardAccess` (ignored when `enableDashboard` is `false`), an artifact or an earlier route. Unlike `createPageAccess`, this guard doesn't notice a page it missed, and that page is open to anyone.
 - **On Workers,** Cloudflare also offers [`ctx.access`](https://developers.cloudflare.com/workers/configuration/cloudflare-access/), which needs no token check. somamcp hasn't been tested with it. The guard above runs on Workers and Node alike.
 
 ## Telemetry
