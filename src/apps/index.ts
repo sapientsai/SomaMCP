@@ -48,7 +48,7 @@ export type UiResourceConfig<T extends SessionAuth = SessionAuth> = {
   name: string
   /** Sent both in `resources/list` and on the `resources/read` item, because clients may read either. */
   ui?: UiResourceMeta
-  /** Must start with `ui://`. A tool names it in `_meta.ui.resourceUri`. */
+  /** `ui://` and a name, with no whitespace. A tool names it in `_meta.ui.resourceUri`. */
   uri: string
 }
 
@@ -57,7 +57,7 @@ export type UiResourceConfig<T extends SessionAuth = SessionAuth> = {
  * `_meta: { ui: { resourceUri: page.uri } }`, and have the tool still return text, for clients
  * that show no pages.
  *
- * @interop Throws when the URI is not `ui://` followed by a name: the extension requires the scheme,
+ * @interop Throws when the URI is not `ui://` followed by a name with no whitespace: the extension requires the scheme,
  * and a factory has no other way to report a bad config.
  */
 export const createUiResource = <T extends SessionAuth = SessionAuth>(config: UiResourceConfig<T>): Resource<T> => {
