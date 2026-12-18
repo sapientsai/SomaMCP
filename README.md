@@ -631,18 +631,80 @@ server.addRoute({
 ```
 
 - **`protected: pages`** works on any artifact or route whose path sits under `path`, and `dashboardAccess: pages` puts the built-in `/dashboard` behind it. somamcp throws at registration for a path outside the guard.
+- **`dashboardAccess` changes who sees the dashboard.** Without it, `/dashboard` asks `authenticate`. With it, anyone the guard lets in sees the dashboard's whole list: every tool, including those `canAccess` hides from them, the resources and prompts, and the gateways with their addresses. Give links only to people who should see that, or set `enableDashboard: false` and put `protected: pages` on pages of your own. `dashboardAccess` does nothing when `enableDashboard` is `false`, so on its own it guards nothing then.
 - **The cookie never authenticates `/mcp`.** Pages are checked by the guard, not by `authenticate`, so a website can't make tool calls from a browser that opened a page. A bearer token, in turn, doesn't open a guarded page.
 - **`pages.link(viewer, to)`** opens a page under `path`, such as `/dashboard/item?id=1`; without `to` it opens `path`.
 - **A link works once,** and for `linkLifetime` seconds (default 300). The store's atomic `take` makes sure two opens of one link start one session.
 - **Opening a link takes a click.** A GET shows a button that posts the token back; only the post uses the link up, so a chat client or link preview that fetches the URL doesn't spend it. The post must come from `baseUrl`, and its answer is a 303 to the page, so the token leaves the address bar.
 - **The cookie** is `HttpOnly`, `SameSite=Lax`, scoped to `path`, `Secure` (with the `__Secure-` prefix) when `baseUrl` is https, and lasts `sessionLifetime` seconds (default 3600) without renewing itself. `pages.end(c)` signs the browser out.
 - **State changes** (any method but GET, HEAD and OPTIONS) under the guard must come from `baseUrl` too, or get a 403. somamcp reads `Origin`, and `Sec-Fetch-Site` when a page with `Referrer-Policy: no-referrer` makes the browser send `Origin: null`.
-- **Everything under `path` is guarded,** with or without `protected` on it. Routes run in the order they're added, so somamcp throws if one under `path` was added before the guard. It can't see that a wildcard such as `/:page` overlaps: add those after. The built-in `/dashboard` is added first of all, so to guard pages under `/dashboard`, set `dashboardAccess` too, or `enableDashboard: false`.
+- **Everything under `path` is guarded,** with or without `protected` on it. Routes run in the order they're added, so somamcp throws if one under `path` was added before the guard. It can't see that a wildcard such as `/:page` overlaps: add those after. The built-in `/dashboard` is added when the server is created, ahead of any `addRoute`, so to guard pages under `/dashboard`, set `dashboardAccess` too, or `enableDashboard: false`.
 - **Page accesses on one server can't overlap,** such as `/dashboard` and `/dashboard/admin`: somamcp throws. Use one for both and check `pages.viewer(c)` in the inner page, or give them separate paths.
 - **Whoever opens the link is the viewer.** Someone can send their own link to another person, who then sees the sender's page, so show on the page whose it is.
 - **What the page knows** is the `viewer` the tool passed to `link`, as JSON. Never pass `context.session` whole: it may hold the provider's tokens, and the store keeps the viewer as written. The store holds only hashes of links and cookies.
 - **Revoking a user** in the OAuth server (`revokeUser`) doesn't end their page sessions; they run out after `sessionLifetime`. Keep it short where that matters.
 - **The store** needs an atomic `take`: `createMemoryStore` from `somamcp/oauth` keeps one process's links, and only one isolate's on Workers, where a link made in one isolate may not open in another. Use `createDurableObjectStore` from `somamcp/cloudflare` there. The OAuth server's store can be shared, and so can one store between guards or servers: a link or cookie for one page access doesn't open another.
+
+### Behind Cloudflare Access
+
+[Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) can sign people in ahead of your server, so a page opens from a bookmark, with no link from a tool. Access adds a signed token to each request it lets through. The server must check that token too: a request that reaches it another way, such as through a `workers.dev` address, hasn't been through Access.
+
+`protected` and `dashboardAccess` take any `PageGuard`: a `path`, and a `mount` that adds a check to the server's Hono app. This one checks Access's token with [`jose`](https://github.com/panva/jose), which you install along with `hono`:
+
+```typescript
+import type { MiddlewareHandler } from "hono"
+import { createRemoteJWKSet, jwtVerify } from "jose"
+import { createServer, type PageGuard } from "somamcp"
+
+const TEAM = "https://my-team.cloudflareaccess.com" // your team's domain, with no trailing slash
+const AUD = "0123abcd" // the application's Audience (AUD) tag
+const keys = createRemoteJWKSet(new URL(`${TEAM}/cdn-cgi/access/certs`))
+
+const checkAccess: MiddlewareHandler = async (c, next) => {
+  // The browser sends Access's cookie from other websites' pages too, so a change must come from a page here.
+  const reads = c.req.method === "GET" || c.req.method === "HEAD"
+  if (!reads && c.req.header("sec-fetch-site") !== "same-origin") return c.text("Forbidden", 403)
+
+  const token = c.req.header("cf-access-jwt-assertion") ?? ""
+  const claims = await jwtVerify(token, keys, {
+    algorithms: ["RS256"],
+    audience: AUD,
+    issuer: TEAM,
+    requiredClaims: ["exp"],
+  }).then(
+    ({ payload }) => payload,
+    () => undefined, // a bad token, or no keys to check it with
+  )
+  if (claims === undefined) return c.text("Forbidden", 403)
+
+  c.set("email", claims.email)
+  await next()
+  c.header("Cache-Control", "no-store")
+}
+
+const access: PageGuard = {
+  path: "/dashboard",
+  mount: (app) => {
+    app.use("/dashboard/*", checkAccess) // in Hono, this matches /dashboard as well
+  },
+}
+
+const server = createServer({ name: "my-server", version: "1.0.0", auth, dashboardAccess: access })
+
+server.addRoute({
+  method: "GET",
+  path: "/dashboard/mine",
+  protected: access, // on every page, so none depends on the dashboard being enabled
+  handler: (c) => c.json({ email: c.get("email") }),
+})
+```
+
+- **Never check this token in `authenticate`.** Access keeps the sign-in in a cookie, and `authenticate` also guards `/mcp`. If it took the token, then wherever Access covers `/mcp`, another website could try to make tool calls from a signed-in browser.
+- **Give the Access application the page's path,** such as `mcp.example.com/dashboard`, not the whole host or the whole Worker. Otherwise MCP clients meet Access's sign-in instead of your server's, on `/mcp` and the OAuth routes. `/dashboard/*` [doesn't cover `/dashboard` itself](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/). A path Access misses is refused by the server, not left open.
+- **Access's policy decides who gets in,** and all of them see the whole dashboard, as above. For a narrower page, check `c.get("email")` in its handler. A service token has no email, so it's `undefined` there.
+- **Set the cookie to `HttpOnly` and `SameSite=Lax`** in the application's [cookie settings](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/). Both are off by default.
+- **Put `protected: access` on every page under the path.** A page without it is guarded only if the guard was added first, by `dashboardAccess` (ignored when `enableDashboard` is `false`), an artifact or an earlier route. Unlike `createPageAccess`, this guard doesn't notice a page it missed, and that page is open to anyone.
+- **On Workers,** Cloudflare also offers [`ctx.access`](https://developers.cloudflare.com/workers/configuration/cloudflare-access/), which needs no token check. somamcp hasn't been tested with it. The guard above runs on Workers and Node alike.
 
 ## Telemetry
 

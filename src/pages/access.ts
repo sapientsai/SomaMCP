@@ -29,9 +29,15 @@ export type PageAccessConfig = {
   store: AtomicTokenStore
 }
 
-/** What `protected` takes on an artifact or a route: a check of its own, separate from `authenticate`. */
+/**
+ * What `protected` takes on an artifact or a route: a check of its own, separate from `authenticate`.
+ * `createPageAccess` makes one. A hand-written one works too, such as a check of a proxy's signed token.
+ */
 export type PageGuard = {
-  /** Registers the link route and the cookie check on `app`. The server calls it; it runs once per app. */
+  /**
+   * Adds the guard's check to `app`, for `path` and everything under it. The server calls it for each
+   * artifact or route the guard protects, so it may run more than once on one app.
+   */
   readonly mount: (app: Hono) => void
   readonly path: `/${string}`
 }
