@@ -41,10 +41,14 @@ export const CLOCK_HTML = `<!doctype html>
       }
     }
 
-    // Set before connect(), so the first result isn't missed.
-    app.ontoolresult = show
+    // Added before connect(), so the first result isn't missed.
+    app.addEventListener("toolresult", show)
     document.getElementById("refresh").addEventListener("click", async () => {
-      show(await app.callServerTool({ arguments: { timezone }, name: "refresh_clock" }))
+      try {
+        show(await app.callServerTool({ arguments: { timezone }, name: "refresh_clock" }))
+      } catch (error) {
+        document.getElementById("zone").textContent = "Couldn't refresh: " + String(error?.message ?? error)
+      }
     })
     await app.connect()
   </script>

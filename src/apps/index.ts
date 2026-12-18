@@ -14,25 +14,27 @@ const LEGACY_RESOURCE_URI_KEY = "ui/resourceUri"
 
 type ToolMeta = NonNullable<Tool["_meta"]>
 
+const nonEmpty = (value: unknown): Option<string> =>
+  typeof value === "string" && value !== "" ? Option(value) : Option.none()
+
 /**
- * A tool's `_meta` as it goes out in `tools/list`: `ui.resourceUri` and the legacy flat key each
- * filled from the other when only one is set, as `registerAppTool` in `@modelcontextprotocol/ext-apps`
- * does, so a client that reads either finds the page. A `_meta` with neither, or both, is sent as written.
+ * A tool's `_meta` as it goes out in `tools/list`, so a client that reads either key finds the page:
+ * - only `ui.resourceUri` set: the legacy flat key gets the same URI
+ * - only the legacy key set, to a string: `ui.resourceUri` gets it
+ * - anything else (neither, both, or a legacy value that isn't a string) is sent as written
+ *
+ * An empty string counts as not set. This is what `registerAppTool` in `@modelcontextprotocol/ext-apps`
+ * does, except that it also copies a legacy value that isn't a string.
  */
 export const withLegacyResourceUri = (meta: ToolMeta): ToolMeta => {
   const flat = meta[LEGACY_RESOURCE_URI_KEY]
-  const legacy: Option<string> = typeof flat === "string" ? Option(flat) : Option.none()
-  return Option(meta.ui?.resourceUri).fold(
+  return nonEmpty(meta.ui?.resourceUri).fold(
     () =>
-      legacy.fold(
+      nonEmpty(flat).fold(
         () => meta,
         (uri) => ({ ...meta, ui: { ...meta.ui, resourceUri: uri } }),
       ),
-    (uri) =>
-      legacy.fold(
-        () => ({ ...meta, [LEGACY_RESOURCE_URI_KEY]: uri }),
-        () => meta,
-      ),
+    (uri) => (flat === undefined || flat === null || flat === "" ? { ...meta, [LEGACY_RESOURCE_URI_KEY]: uri } : meta),
   )
 }
 
@@ -52,13 +54,13 @@ export type UiResourceConfig<T extends SessionAuth = SessionAuth> = {
  * `_meta: { ui: { resourceUri: page.uri } }`, and have the tool still return text, for clients
  * that show no pages.
  *
- * @interop Throws when the URI does not start with `ui://`: the extension requires the scheme,
+ * @interop Throws when the URI is not `ui://` followed by a name: the extension requires the scheme,
  * and a factory has no other way to report a bad config.
  */
 export const createUiResource = <T extends SessionAuth = SessionAuth>(config: UiResourceConfig<T>): Resource<T> => {
-  if (!config.uri.startsWith("ui://"))
+  if (!/^ui:\/\/[^/]/.test(config.uri))
     throw new Error(
-      `[somamcp] an MCP App page needs a ui:// URI, such as ui://my-server/dashboard; got "${config.uri}".`,
+      `[somamcp] an MCP App page needs a ui:// URI with a name after it, such as ui://my-server/dashboard; got "${config.uri}".`,
     )
   const meta = Option(config.ui).fold(
     () => ({}),
