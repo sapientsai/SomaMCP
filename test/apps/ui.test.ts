@@ -85,6 +85,21 @@ const makeServer = () => {
     name: "empty_flat",
   })
   server.addTool({ _meta: { "com.example/other": 1 }, execute: async () => "", name: "other_meta" })
+  server.addTool({
+    _meta: { "ui/resourceUri": null, ui: { resourceUri: page.uri } },
+    execute: async () => "",
+    name: "null_flat",
+  })
+  server.addTool({
+    _meta: { "ui/resourceUri": 0, ui: { resourceUri: page.uri } },
+    execute: async () => "",
+    name: "zero_flat",
+  })
+  server.addTool({
+    _meta: { "ui/resourceUri": false, ui: { resourceUri: page.uri } },
+    execute: async () => "",
+    name: "false_flat",
+  })
   // A resource whose load returns several items, each with its own _meta, one of them a blob.
   server.addResource({
     load: async () => [
@@ -199,6 +214,14 @@ describe.each(ERAS)("MCP Apps on the wire (%s)", (_era, modern) => {
     expect(tools.flat_not_string?._meta).toEqual({ "ui/resourceUri": 42 })
   })
 
+  it("fills a null flat key, and leaves 0 and false as written", async () => {
+    const tools = await toolsByName()
+    const uri = "ui://apps/dashboard"
+    expect(tools.null_flat?._meta).toEqual({ "ui/resourceUri": uri, ui: { resourceUri: uri } })
+    expect(tools.zero_flat?._meta).toEqual({ "ui/resourceUri": 0, ui: { resourceUri: uri } })
+    expect(tools.false_flat?._meta).toEqual({ "ui/resourceUri": false, ui: { resourceUri: uri } })
+  })
+
   it("sends a _meta with neither key as written", async () => {
     expect((await toolsByName()).other_meta?._meta).toEqual({ "com.example/other": 1 })
   })
@@ -232,8 +255,22 @@ describe.each(ERAS)("MCP Apps on the wire (%s)", (_era, modern) => {
 })
 
 describe("createUiResource", () => {
-  it.each(["https://example.com/page", "ui://", "ui:///page", "UI://x"])("refuses %s", (uri) => {
+  it.each([
+    "https://example.com/page",
+    "ui://",
+    "ui:///page",
+    "UI://x",
+    "ui:// ",
+    "ui://\n",
+    "ui://?x",
+    "ui://#",
+    "ui://a b",
+  ])("refuses %j", (uri) => {
     expect(() => createUiResource({ html: "", name: "x", uri })).toThrow("ui://")
+  })
+
+  it.each(["ui://x", "ui://my-server/dashboard", "ui://weather/view.html", "ui://a/b?c=d"])("accepts %s", (uri) => {
+    expect(createUiResource({ html: "", name: "x", uri }).uri).toBe(uri)
   })
 
   it("refuses, at compile time, a page setting on a tool and a tool setting on a page", () => {
@@ -250,6 +287,19 @@ describe("createUiResource", () => {
       _meta: { ui: { csp: { connectDomains: [] }, resourceUri: page.uri } },
       execute: async () => "",
       name: "t",
+    })
+    createUiResource({
+      html: "",
+      name: "y",
+      // @ts-expect-error resourceUri belongs on the tool
+      ui: { resourceUri: "ui://apps/x" },
+      uri: "ui://apps/y",
+    })
+    server.addTool({
+      // @ts-expect-error permissions belong on the page
+      _meta: { ui: { permissions: {}, resourceUri: page.uri } },
+      execute: async () => "",
+      name: "u",
     })
     expect(page.uri).toBe("ui://apps/x")
   })
