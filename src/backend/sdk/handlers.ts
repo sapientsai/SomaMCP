@@ -8,6 +8,7 @@ import {
 } from "@modelcontextprotocol/server"
 import { List, type Map, Option, Ref, Try } from "functype"
 
+import { withLegacyResourceUri } from "../../apps/index.js"
 import { missingScopes } from "../../auth/access.js"
 import type {
   Completion,
@@ -188,7 +189,7 @@ export const buildServer = <T extends SessionAuth>(
     tools: valuesOf(registry.tools())
       .filter(canUse)
       .map((tool) => ({
-        ...(tool._meta ? { _meta: tool._meta } : {}),
+        ...(tool._meta ? { _meta: withLegacyResourceUri(tool._meta) } : {}),
         ...(tool.annotations ? { annotations: tool.annotations } : {}),
         description: tool.description,
         inputSchema: toJsonSchema(Option(tool.parameters)),
@@ -271,13 +272,25 @@ const registerResourceHandlers = <T extends SessionAuth>(
 ): void => {
   server.setRequestHandler("resources/list", () => ({
     resources: valuesOf(registry.resources())
-      .map((r) => ({ description: r.description, mimeType: r.mimeType, name: r.name, uri: r.uri }))
+      .map((r) => ({
+        ...(r._meta ? { _meta: r._meta } : {}),
+        description: r.description,
+        mimeType: r.mimeType,
+        name: r.name,
+        uri: r.uri,
+      }))
       .toArray(),
   }))
 
   server.setRequestHandler("resources/templates/list", () => ({
     resourceTemplates: valuesOf(registry.templates())
-      .map((t) => ({ description: t.description, mimeType: t.mimeType, name: t.name, uriTemplate: t.uriTemplate }))
+      .map((t) => ({
+        ...(t._meta ? { _meta: t._meta } : {}),
+        description: t.description,
+        mimeType: t.mimeType,
+        name: t.name,
+        uriTemplate: t.uriTemplate,
+      }))
       .toArray(),
   }))
 

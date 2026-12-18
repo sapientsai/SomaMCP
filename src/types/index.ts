@@ -14,6 +14,7 @@ export type {
   Resource,
   ResourceContent,
   ResourceLink,
+  ResourceMeta,
   ResourceResult,
   ResourceTemplate,
   ResourceTemplateArgument,
@@ -24,6 +25,10 @@ export type {
   TextContent,
   Tool,
   ToolAnnotations,
+  ToolUiMeta,
+  ToolVisibility,
+  UiResourceCsp,
+  UiResourceMeta,
   UserErrorOptions,
 } from "./core.js"
 export { UserError } from "./core.js"

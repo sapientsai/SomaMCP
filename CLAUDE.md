@@ -116,6 +116,10 @@ Signing, PKCE and the revocation key are async (Web Crypto); a dropped `await` o
 
 `test/node/oauth-compat.test.ts` reads what FastMCP wrote (`test/fixtures/fastmcp-4.22.10-oauth`), and is the check that matters. `pnpm build && node test/fixtures/fastmcp-4.22.10-oauth/xcheck.mjs dist/node/index.js <fastmcp-4.22.10 dist>` also runs both servers on one store; its FastMCP-reads-somamcp checks are informational. Everything else, such as error wording, pages and structure, is somamcp's own.
 
+### MCP Apps (`src/apps/`)
+
+Pages a client draws inside the conversation (the `io.modelcontextprotocol/ui` extension). `createUiResource` builds a `ui://` resource of type `text/html;profile=mcp-app` whose `ui` settings go both on the listing and on the read item. `Resource`, `ResourceTemplate`, each `ResourceResult` and `Tool` carry `_meta`, and `handlers.ts` and `toReadResult` send it only when set, so a resource without one goes out as before. `withLegacyResourceUri` mirrors `_meta.ui.resourceUri` and the flat `ui/resourceUri` key in `tools/list`, as the extension's `registerAppTool` does. `visibility: ["app"]` tools stay listed: the client hides them, and a server can't tell a page's call from the agent's. `test/apps/ui.test.ts` reads the HTTP responses on both protocol revisions, and `test/workers/workerd.test.ts` reads a page in workerd. Not built yet: reading the client's `capabilities.extensions`, and passing pages through gateways (#144, the plan for dashboards inside the chat).
+
 ### Content Helpers (`src/content/`)
 
 `imageContent()` and `audioContent()` — read from bytes (`{ buffer }`, any `Uint8Array`) or a URL, base64-encode without `Buffer`, and infer MIME type from extension. `src/node/content.ts` wraps them to also read `{ path }` from disk.

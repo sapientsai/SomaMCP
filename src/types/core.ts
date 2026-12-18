@@ -123,8 +123,52 @@ export type ToolAnnotations = {
   title?: string
 }
 
+// ── MCP Apps (the `io.modelcontextprotocol/ui` extension) ──────────────
+// Pages a client draws inside the conversation. somamcp passes these fields to the
+// client as written. Each `ui` object also takes keys not typed here, such as the
+// draft spec's `entrypoints`, so a newer field needs no somamcp release.
+
+/** Who may call a tool: `"model"`, the agent; `"app"`, a page from this server. The client enforces it. */
+export type ToolVisibility = "app" | "model"
+
+export type ToolUiMeta = {
+  [key: string]: unknown
+  /** The `ui://` resource that shows this tool's result as a page. */
+  resourceUri?: string
+  /** Defaults to both. `["app"]` hides the tool from the agent, but the server still lists it. */
+  visibility?: ReadonlyArray<ToolVisibility>
+}
+
+/** Origins a page may reach. Each list left out allows none, except `baseUriDomains` (same origin). */
+export type UiResourceCsp = {
+  baseUriDomains?: ReadonlyArray<string>
+  connectDomains?: ReadonlyArray<string>
+  frameDomains?: ReadonlyArray<string>
+  resourceDomains?: ReadonlyArray<string>
+}
+
+type UiPermission = Readonly<Record<string, never>>
+
+export type UiResourceMeta = {
+  [key: string]: unknown
+  csp?: UiResourceCsp
+  /** A dedicated origin for the page. Its format is set by each client. */
+  domain?: string
+  /** Browser features the page asks for. A client may refuse them. */
+  permissions?: {
+    camera?: UiPermission
+    clipboardWrite?: UiPermission
+    geolocation?: UiPermission
+    microphone?: UiPermission
+  }
+  prefersBorder?: boolean
+}
+
+/** A resource's `_meta`, as it goes out in `resources/list` and on each `resources/read` item. */
+export type ResourceMeta = { [key: string]: unknown; ui?: UiResourceMeta }
+
 export type Tool<T extends SessionAuth = SessionAuth, P extends SchemaParams = SchemaParams> = {
-  _meta?: { [key: string]: unknown; ui?: { resourceUri?: string } }
+  _meta?: { [key: string]: unknown; ui?: ToolUiMeta }
   annotations?: ToolAnnotations
   canAccess?: (auth: T) => boolean
   description?: string
@@ -147,9 +191,12 @@ export type Tool<T extends SessionAuth = SessionAuth, P extends SchemaParams = S
 export type Completion = { hasMore?: boolean; total?: number; values: ReadonlyArray<string> }
 
 export type ResourceResult =
-  { blob: string; mimeType?: string; uri?: string } | { mimeType?: string; text: string; uri?: string }
+  | { _meta?: ResourceMeta; blob: string; mimeType?: string; uri?: string }
+  | { _meta?: ResourceMeta; mimeType?: string; text: string; uri?: string }
 
 export type Resource<T extends SessionAuth = SessionAuth> = {
+  /** Sent in `resources/list`. A `_meta` on a result `load` returns goes on that item of `resources/read`. */
+  _meta?: ResourceMeta
   complete?: (name: string, value: string, auth?: T) => Promise<Completion>
   description?: string
   load: (auth?: T) => Promise<ResourceResult | ReadonlyArray<ResourceResult>>
@@ -170,6 +217,8 @@ export type ResourceTemplateArgument<T extends SessionAuth = SessionAuth> = Read
  * `load` receives the variables matched from the requested URI.
  */
 export type ResourceTemplate<T extends SessionAuth = SessionAuth> = {
+  /** Sent in `resources/templates/list`. */
+  _meta?: ResourceMeta
   arguments: ReadonlyArray<ResourceTemplateArgument<T>>
   complete?: (name: string, value: string, auth?: T) => Promise<Completion>
   description?: string

@@ -120,6 +120,24 @@ describe("main entry in workerd (no nodejs_compat)", () => {
       expect(read.contents[0]).toMatchObject({ text: "hello from workerd", uri: "memo://a" })
     })
 
+    it("serves an MCP App page: the tool's link, the listing's _meta and the HTML", async () => {
+      const client = await connectModern(authed, MCP_URL)
+      const ui = { csp: { resourceDomains: ["https://unpkg.com"] }, prefersBorder: true }
+      const tool = (await client.listTools()).tools.find((t) => t.name === "show-board")
+      expect(tool?._meta).toEqual({ "ui/resourceUri": "ui://worker/board", ui: { resourceUri: "ui://worker/board" } })
+      const listed = (await client.listResources()).resources.find((r) => r.uri === "ui://worker/board")
+      expect(listed).toMatchObject({ _meta: { ui }, mimeType: "text/html;profile=mcp-app" })
+      const read = await client.readResource({ uri: "ui://worker/board" })
+      expect(read.contents).toEqual([
+        {
+          _meta: { ui },
+          mimeType: "text/html;profile=mcp-app",
+          text: "<!doctype html><p>board for u</p>",
+          uri: "ui://worker/board",
+        },
+      ])
+    })
+
     it("reports the edge runtime from the info tool", async () => {
       const client = await connectModern(authed, MCP_URL)
       const info = (await client.callTool({ arguments: {}, name: "info" })) as CallResult
