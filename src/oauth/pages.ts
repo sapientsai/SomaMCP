@@ -2,26 +2,8 @@
 // cannot go back to the app. Both work at phone width, in dark and light mode, with no scripts.
 import { Option } from "functype"
 
+import { escapeHtml } from "../utils/html.js"
 import type { ConsentScreen } from "./authorization.js"
-
-const ESCAPES: Readonly<Record<string, string>> = {
-  '"': "&quot;",
-  "&": "&amp;",
-  "'": "&#39;",
-  "<": "&lt;",
-  ">": "&gt;",
-}
-
-export const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (char) => ESCAPES[char] ?? char)
-
-/** No scripts, no frames, nothing loaded from elsewhere: the page is styles, inline SVG and a form. */
-export const PAGE_SECURITY_HEADERS: Readonly<Record<string, string>> = {
-  "Cache-Control": "no-store",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
-  "Referrer-Policy": "no-referrer",
-  "X-Content-Type-Options": "nosniff",
-  "X-Frame-Options": "DENY",
-}
 
 /** Scopes shown before the rest fold into "Show all". Microsoft servers often ask for twenty or more. */
 export const VISIBLE_SCOPES = 8

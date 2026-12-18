@@ -10,7 +10,8 @@ import {
 import type { OAuthAuthProvider } from "../../../src/oauth/provider.js"
 import { createJwtSigner } from "../../../src/oauth/jwt.js"
 import { createEncryptedStore } from "../../../src/node/oauth/stores/encrypted.js"
-import { consentPage, errorPage, escapeHtml, VISIBLE_SCOPES } from "../../../src/oauth/pages.js"
+import { consentPage, errorPage, VISIBLE_SCOPES } from "../../../src/oauth/pages.js"
+import { escapeHtml } from "../../../src/utils/html.js"
 import { CALLBACK, createFakeProvider, quiet } from "./harness.js"
 
 const BASE = "https://ms365.test"

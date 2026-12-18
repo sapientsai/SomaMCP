@@ -80,7 +80,7 @@ Telemetry event types: `server.start`, `server.stop`, `tool.execute`, `tool.erro
 
 ### Artifacts (`src/artifacts/`)
 
-HTTP endpoints on the Hono app. Types: `StaticArtifact`, `DynamicArtifact`, `DirectoryArtifact`. `DashboardArtifact` auto-generates an HTML dashboard at `/dashboard`.
+HTTP endpoints on the Hono app. Types: `StaticArtifact`, `DynamicArtifact`, `DirectoryArtifact`. `DashboardArtifact` auto-generates an HTML dashboard at `/dashboard`. It shows text that other servers wrote (a gateway's tool descriptions), so every value goes through `escapeHtml` (`src/utils/html.ts`, shared with the OAuth pages) and the page sends `PAGE_SECURITY_HEADERS`, which forbid scripts; `test/artifacts/DashboardArtifact.test.ts` checks every field.
 
 ### OAuth Server (`src/oauth/`; `somamcp/oauth` and `somamcp/node`)
 
