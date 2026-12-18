@@ -1,6 +1,7 @@
 import type { Context as HonoContext } from "hono"
 
 import type { OnUnauthorized } from "../auth/index.js"
+import type { PageGuard } from "../pages/access.js"
 
 export type RouteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
 
@@ -22,7 +23,11 @@ export type RouteMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
 export type RouteConfig = {
   method: RouteMethod | ReadonlyArray<RouteMethod>
   path: `/${string}`
-  protected?: boolean
+  /**
+   * `true` runs the server's `authenticate`. A `PageGuard` from `createPageAccess` checks a page
+   * link's cookie instead, and `onUnauthorized` doesn't apply; the path must sit under the guard's.
+   */
+  protected?: boolean | PageGuard
   handler: (c: HonoContext) => Response | Promise<Response>
   onUnauthorized?: OnUnauthorized
 }

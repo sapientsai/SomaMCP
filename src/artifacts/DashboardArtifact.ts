@@ -1,12 +1,15 @@
 import type { GatewayInfo } from "../gateway/types.js"
+import type { PageGuard } from "../pages/access.js"
 import type { ServerCapabilities, ServerHealth } from "../types.js"
 import { escapeHtml, PAGE_SECURITY_HEADERS } from "../utils/html.js"
 import type { ArtifactConfig } from "./types.js"
 
+/** `access` opens the dashboard to page links instead of bearer tokens; see `createPageAccess`. */
 export const createDashboardArtifact = (
   getHealth: () => ServerHealth,
   getCapabilities: () => ServerCapabilities,
   getConnections: () => ReadonlyArray<GatewayInfo>,
+  access?: PageGuard,
 ): ArtifactConfig => ({
   handler: () => {
     const health = getHealth()
@@ -19,7 +22,7 @@ export const createDashboardArtifact = (
     })
   },
   path: "/dashboard",
-  protected: true,
+  protected: access ?? true,
   type: "dynamic",
 })
 

@@ -1,7 +1,14 @@
 import type { Context as HonoContext } from "hono"
 
+import type { PageGuard } from "../pages/access.js"
+
 type ArtifactCommon = {
-  protected?: boolean
+  /**
+   * `true` runs the server's `authenticate`, which reads a bearer token, as on `/mcp`.
+   * A `PageGuard` from `createPageAccess` lets a browser in with a page link's cookie instead;
+   * the artifact's path must sit under the guard's.
+   */
+  protected?: boolean | PageGuard
 }
 
 export type StaticArtifact = ArtifactCommon & {

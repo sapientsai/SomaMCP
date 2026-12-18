@@ -95,6 +95,8 @@ export { createAuthMiddleware, getRequestHeader, requireAuth, requireScopes } fr
 // MCP Apps: pages drawn inside the chat
 export type { UiResourceConfig } from "./apps/index.js"
 export { createUiResource, MCP_APP_MIME_TYPE } from "./apps/index.js"
+export type { PageAccess, PageAccessConfig, PageGuard } from "./pages/index.js"
+export { createPageAccess } from "./pages/index.js"
 
 // Content helpers
 export type { ContentInput } from "./content/index.js"

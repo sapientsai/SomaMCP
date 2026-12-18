@@ -1,0 +1,250 @@
+// Page links: how a person opens a server's pages in a browser tab.
+//
+// A tool call is already signed in, so it asks for a link. The link is single-use and short-lived, and
+// opening it trades it for a cookie that reaches only this path. The cookie is checked here, never by the
+// server's `authenticate`, so it can't make tool calls: if `/mcp` accepted it, any website could call
+// tools from a browser that had opened a page.
+
+import { List, Option, Set, Try, type Wire } from "functype"
+import type { Context as HonoContext, Hono, MiddlewareHandler } from "hono"
+
+import type { AtomicTokenStore } from "../oauth/stores/types.js"
+import { randomBytes, sha256, toBase64Url, toHex } from "../utils/bytes.js"
+import { confirmScreen, expiredScreen, forbiddenScreen, methodScreen, signedOutScreen } from "./screens.js"
+
+export type PageAccessConfig = {
+  /** The server's public origin, such as `https://mcp.example.com`. Links start with it; the Host header is never used. */
+  baseUrl: string
+  /** Seconds a link stays usable. Default 300. */
+  linkLifetime?: number
+  /** The path the cookie reaches. It and everything under it are guarded. */
+  path: `/${string}`
+  /** Seconds a page session lasts once a link is opened. Default 3600. It doesn't extend itself. */
+  sessionLifetime?: number
+  /**
+   * Where links and page sessions are kept. `take` must be atomic, or a link could be opened twice.
+   * `createMemoryStore` is per process, and per isolate on Workers, so a link made in one isolate may
+   * fail in another: use a shared store such as `createDurableObjectStore` there.
+   */
+  store: AtomicTokenStore
+}
+
+/** What `protected` takes on an artifact or a route: a check of its own, separate from `authenticate`. */
+export type PageGuard = {
+  /** Registers the link route and the cookie check on `app`. The server calls it; it runs once per app. */
+  readonly mount: (app: Hono) => void
+  readonly path: `/${string}`
+}
+
+/**
+ * `V` is who is looking, as the tool chose to record it: JSON, and only what the page needs, such as
+ * `{ user: session.claims.sub }`. Never pass `context.session` whole: it may hold the provider's tokens.
+ */
+export type PageAccess<V> = PageGuard & {
+  /** Ends the page session this request carries, if any. */
+  readonly end: (c: HonoContext) => Promise<void>
+  /** A single-use link that opens `to` (default: `path`) in a browser, for `viewer`. Call it from a tool. */
+  readonly link: (viewer: V, to?: string) => Promise<string>
+  /** Who opened the page, on a request the guard let through. */
+  readonly viewer: (c: HonoContext) => Option<V>
+}
+
+type LinkRecord<V> = { to: string; viewer: V }
+type SessionRecord<V> = { viewer: V }
+
+const LINK_PREFIX = "page-link:"
+const SESSION_PREFIX = "page-session:"
+const SAFE_METHODS = Set.of("GET", "HEAD", "OPTIONS")
+
+const isOrigin = (baseUrl: string): boolean =>
+  Try(() => new URL(baseUrl))
+    .toOption()
+    .exists((url) => (url.protocol === "https:" || url.protocol === "http:") && url.origin === baseUrl)
+
+const PATH_PATTERN = /^\/[A-Za-z0-9._~\-/]*$/
+
+/** @interop Refused when the access is created: the factory has no other way to report a bad config. */
+const checkConfig = ({ baseUrl, path, linkLifetime, sessionLifetime }: PageAccessConfig): void => {
+  if (!isOrigin(baseUrl))
+    throw new Error(
+      `[somamcp] page access baseUrl must be an origin such as https://mcp.example.com, with no path or trailing slash; got "${baseUrl}"`,
+    )
+  if (
+    !PATH_PATTERN.test(path) ||
+    path === "/" ||
+    path.endsWith("/") ||
+    path.includes("//") ||
+    new URL(`${baseUrl}${path}`).pathname !== path
+  )
+    throw new Error(`[somamcp] page access path must be a path such as /dashboard, not the root; got "${path}"`)
+  List.of(linkLifetime, sessionLifetime).forEach((seconds) => {
+    if (seconds !== undefined && !(Number.isInteger(seconds) && seconds > 0))
+      throw new Error(`[somamcp] page access lifetimes are whole seconds above 0; got ${String(seconds)}`)
+  })
+}
+
+/** Whether `target` is `path` or under it. */
+const isUnder = (path: string, target: string): boolean => target === path || target.startsWith(`${path}/`)
+
+const readCookie = (header: string, name: string): Option<string> =>
+  Option(
+    header
+      .split(";")
+      .map((pair) => pair.trim())
+      .find((pair) => pair.startsWith(`${name}=`)),
+  ).map((pair) => pair.slice(name.length + 1))
+
+const NO_STORE = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" }
+
+export const createPageAccess = <V>(config: PageAccessConfig): PageAccess<V> => {
+  checkConfig(config)
+  const { baseUrl, path, store } = config
+  const linkLifetime = config.linkLifetime ?? 300
+  const sessionLifetime = config.sessionLifetime ?? 3600
+  const secure = baseUrl.startsWith("https:")
+  const openPath = `${path}/_open`
+  // One cookie per guarded path, so two guards on one server don't overwrite each other.
+  const cookieName = `${secure ? "__Secure-" : ""}somamcp-page${path.replace(/[^A-Za-z0-9]/g, "-")}`
+  const setCookie = (value: string, maxAge: number): string =>
+    `${cookieName}=${value}; Max-Age=${String(maxAge)}; Path=${path}; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`
+
+  /**
+   * The store keeps a hash, so reading the store doesn't hand out working links or cookies. The guard's
+   * own address is hashed in too: guards and servers can share a store, and a link or a cookie for one
+   * must mean nothing to another.
+   */
+  const keyFor = async (prefix: string, token: string): Promise<string> =>
+    `${prefix}${toHex(await sha256(`${baseUrl}${path} ${token}`))}`
+
+  const viewers = new WeakMap<Request, V>()
+  const mounted = new WeakSet<Hono>()
+
+  /**
+   * A form post or a state change counts only from this server's own pages. Chrome sends `Origin: null`
+   * from a page whose `Referrer-Policy` is `no-referrer`, so then the browser's own `Sec-Fetch-Site`
+   * decides. A bare `null` isn't enough: a sandboxed frame on any site sends it too.
+   */
+  const sameOrigin = (request: Request): boolean => {
+    const origin = request.headers.get("origin")
+    return origin === baseUrl || (origin === "null" && request.headers.get("sec-fetch-site") === "same-origin")
+  }
+
+  /** Whether a link may open `to`: a path, with a query or not, that a browser reads just as it is written. */
+  const opens = (to: string): boolean =>
+    Try(() => new URL(to, baseUrl))
+      .toOption()
+      .exists(
+        (url) =>
+          url.origin === baseUrl &&
+          `${url.pathname}${url.search}${url.hash}` === to &&
+          isUnder(path, url.pathname) &&
+          !isUnder(openPath, url.pathname),
+      )
+
+  /** @interop A tool calls it, and a bad `to` is a bug in that tool: it fails the call. */
+  const link = async (viewer: V, to: string = path): Promise<string> => {
+    if (!opens(to)) throw new Error(`[somamcp] a page link must open ${path} or a path under it; got "${to}"`)
+    const token = toBase64Url(randomBytes(32))
+    const record: LinkRecord<V> = { to, viewer }
+    await store.save(await keyFor(LINK_PREFIX, token), record, linkLifetime)
+    return `${baseUrl}${openPath}?t=${token}`
+  }
+
+  const sessionFor = async (request: Request): Promise<Option<SessionRecord<V>>> => {
+    const cookie = readCookie(request.headers.get("cookie") ?? "", cookieName)
+    return cookie.fold(
+      () => Promise.resolve(Option.none<SessionRecord<V>>()),
+      async (value) =>
+        Option((await store.get(await keyFor(SESSION_PREFIX, value))) as Wire<SessionRecord<V> | null | undefined>),
+    )
+  }
+
+  // GET only shows a button: fetching the link, as previews and clients do, mustn't use it up.
+  const showConfirm = async (c: HonoContext): Promise<Response> => {
+    const token = c.req.query("t") ?? ""
+    const live = token !== "" && Option(await store.get(await keyFor(LINK_PREFIX, token))).isSome()
+    return live ? confirmScreen(openPath, token) : expiredScreen()
+  }
+
+  const open = async (c: HonoContext): Promise<Response> => {
+    if (!sameOrigin(c.req.raw)) return forbiddenScreen()
+    const form = await c.req.parseBody()
+    const token = typeof form["t"] === "string" ? form["t"] : ""
+    if (token === "") return expiredScreen()
+    const record = Option(
+      (await store.take(await keyFor(LINK_PREFIX, token))) as Wire<LinkRecord<V> | null | undefined>,
+    )
+    return record.fold(() => Promise.resolve(expiredScreen()), startSession)
+  }
+
+  const startSession = async ({ to, viewer }: LinkRecord<V>): Promise<Response> => {
+    const session = toBase64Url(randomBytes(32))
+    const stored: SessionRecord<V> = { viewer }
+    await store.save(await keyFor(SESSION_PREFIX, session), stored, sessionLifetime)
+    // A 303, so the browser fetches the page with GET and the token leaves the address bar.
+    return new Response(null, {
+      headers: { ...NO_STORE, Location: to, "Set-Cookie": setCookie(session, sessionLifetime) },
+      status: 303,
+    })
+  }
+
+  const guard: MiddlewareHandler = async (c, next) => {
+    if (!SAFE_METHODS.has(c.req.method) && !sameOrigin(c.req.raw)) return forbiddenScreen()
+    const session = await sessionFor(c.req.raw)
+    if (session.isNone()) return signedOutScreen()
+    session.forEach(({ viewer }) => viewers.set(c.req.raw, viewer))
+    await next()
+    // A private page mustn't sit in a shared cache. Copied first: a handler may return an immutable response.
+    c.res = new Response(c.res.body, c.res)
+    c.res.headers.set("Cache-Control", "no-store")
+  }
+
+  /** @interop Throws when the server is set up: Hono runs an earlier route first, so the guard would miss it. */
+  const mount = (app: Hono): void => {
+    if (mounted.has(app)) return
+    const earlier = Option(app.routes.find((route) => isUnder(path, route.path)))
+    if (earlier.isSome())
+      throw new Error(
+        `[somamcp] "${earlier.fold(
+          () => "",
+          (route) => route.path,
+        )}" was added before the page access for ${path}, so it would stay open. Add a route with \`protected: <the page access>\` first`,
+      )
+    mounted.add(app)
+    // These answer every method, so nothing else under the path runs for the link route, guarded or not.
+    app.get(openPath, showConfirm)
+    app.post(openPath, open)
+    app.all(openPath, methodScreen)
+    app.use(path, guard)
+    app.use(`${path}/*`, guard)
+  }
+
+  const end = async (c: HonoContext): Promise<void> => {
+    const cookie = readCookie(c.req.header("cookie") ?? "", cookieName)
+    await cookie.fold(
+      () => Promise.resolve(),
+      async (value) => store.delete(await keyFor(SESSION_PREFIX, value)),
+    )
+    c.header("Set-Cookie", setCookie("", 0))
+  }
+
+  return {
+    end,
+    link,
+    mount,
+    path,
+    viewer: (c) => Option(viewers.get(c.req.raw)),
+  }
+}
+
+/** Whether `value` is a page guard rather than `protected: true`. */
+export const isPageGuard = (value: unknown): value is PageGuard =>
+  typeof value === "object" && value !== null && "mount" in value && "path" in value
+
+/** @interop Throws when the server is created, unless `target` sits under the guard's path, where its cookie reaches. */
+export const checkGuarded = (guard: PageGuard, target: string): void => {
+  if (!isUnder(guard.path, target))
+    throw new Error(
+      `[somamcp] "${target}" is protected by page access for ${guard.path}, so it must sit under that path`,
+    )
+}

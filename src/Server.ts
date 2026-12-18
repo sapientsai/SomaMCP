@@ -15,6 +15,7 @@ import { noGateways } from "./gateway/none.js"
 import { createProxiedTools } from "./gateway/toolProxy.js"
 import type { GatewayConfig, GatewayManagerFactory, GatewayManagerInstance } from "./gateway/types.js"
 import { createInfoTool } from "./introspection/infoTool.js"
+import { checkGuarded, isPageGuard } from "./pages/access.js"
 import { createLogLayerTelemetry } from "./telemetry/LogLayerTelemetry.js"
 import { NoopTelemetry } from "./telemetry/NoopTelemetry.js"
 import type { TelemetryCollector } from "./telemetry/TelemetryCollector.js"
@@ -69,6 +70,7 @@ export const createServerCore = <T extends SessionAuth = SessionAuth>(
     backend: backendFactory,
     backendOptions,
     build: buildOverride,
+    dashboardAccess,
     enableDashboard,
     enableHealthEndpoint,
     enableInfoEndpoint,
@@ -192,6 +194,7 @@ export const createServerCore = <T extends SessionAuth = SessionAuth>(
             () => getHealth(),
             () => getCapabilities(),
             () => gatewayManager.getInfoAll(),
+            dashboardAccess,
           ),
         ]
       : []),
@@ -246,7 +249,10 @@ export const createServerCore = <T extends SessionAuth = SessionAuth>(
   const addRoute = (route: RouteConfig): void => {
     const app = backend.getApp()
     const methods = Array.isArray(route.method) ? [...route.method] : [route.method]
-    if (route.protected) {
+    if (isPageGuard(route.protected)) {
+      checkGuarded(route.protected, route.path)
+      route.protected.mount(app)
+    } else if (route.protected) {
       app.use(
         route.path,
         createAuthMiddleware({

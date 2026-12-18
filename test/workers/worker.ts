@@ -1,10 +1,18 @@
 // A Worker built from the main entry, for workerd.test.ts. It touches what a real
 // server does on Workers: auth, schemas, content helpers, errors, resources, an
-// MCP App page, the info tool, and the health route.
+// MCP App page, a page link, the info tool, and the health route.
 import type { ExecutionContext } from "hono"
 import { z } from "zod"
 
-import { createServer, createUiResource, getRequestHeader, imageContent, UserError } from "../../src/index.js"
+import {
+  createPageAccess,
+  createServer,
+  createUiResource,
+  getRequestHeader,
+  imageContent,
+  UserError,
+} from "../../src/index.js"
+import { createMemoryStore } from "../../src/oauth/stores/memory.js"
 
 const server = createServer<{ user: string }>({
   authenticate: (request) =>
@@ -72,6 +80,20 @@ const board = createUiResource<{ user: string }>({
 })
 server.addResource(board)
 server.addTool({ _meta: { ui: { resourceUri: board.uri } }, execute: async () => "board shown", name: "show-board" })
+
+// A browser page behind page links. Made at module scope, which workerd allows only because
+// neither the access nor the memory store makes a random value or starts a timer until a request.
+const pages = createPageAccess<{ user: string }>({ baseUrl: "http://w", path: "/pages", store: createMemoryStore() })
+server.addTool({
+  execute: async (_args, context) => pages.link({ user: context.session?.user ?? "nobody" }),
+  name: "open-pages",
+})
+server.addRoute({
+  handler: (c) => c.json(pages.viewer(c).orUndefined() ?? null),
+  method: "GET",
+  path: "/pages",
+  protected: pages,
+})
 
 export default {
   fetch: (request: Request, env: object, ctx: ExecutionContext): Promise<Response> => server.fetch(request, env, ctx),
