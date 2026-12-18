@@ -18,13 +18,16 @@ const nonEmpty = (value: unknown): Option<string> =>
   typeof value === "string" && value !== "" ? Option(value) : Option.none()
 
 /**
- * A tool's `_meta` as it goes out in `tools/list`, so a client that reads either key finds the page:
- * - only `ui.resourceUri` set: the legacy flat key gets the same URI
- * - only the legacy key set, to a string: `ui.resourceUri` gets it
- * - anything else (neither, both, or a legacy value that isn't a string) is sent as written
+ * A tool's `_meta` as it goes out in `tools/list`, so a client that reads either key finds the page.
+ * A key is set when it holds a non-empty string; for the flat key, `undefined`, `null` and `""` are unset.
+ * - only `ui.resourceUri` set: the flat key gets the same URI
+ * - only the flat key set: `ui.resourceUri` gets it
+ * - anything else is sent as written: neither set, both set, or a flat value such as `0`, `false`
+ *   or `42` beside a URI
  *
- * An empty string counts as not set. This is what `registerAppTool` in `@modelcontextprotocol/ext-apps`
- * does, except that it also copies a legacy value that isn't a string.
+ * `registerAppTool` in `@modelcontextprotocol/ext-apps` does the same for string values. It tests
+ * truthiness instead, so it differs on values that aren't strings: it overwrites a flat `0` or
+ * `false`, and copies a flat `42` into `ui.resourceUri`.
  */
 export const withLegacyResourceUri = (meta: ToolMeta): ToolMeta => {
   const flat = meta[LEGACY_RESOURCE_URI_KEY]
@@ -58,9 +61,9 @@ export type UiResourceConfig<T extends SessionAuth = SessionAuth> = {
  * and a factory has no other way to report a bad config.
  */
 export const createUiResource = <T extends SessionAuth = SessionAuth>(config: UiResourceConfig<T>): Resource<T> => {
-  if (!/^ui:\/\/[^/]/.test(config.uri))
+  if (!/^ui:\/\/[^\s/?#]\S*$/.test(config.uri))
     throw new Error(
-      `[somamcp] an MCP App page needs a ui:// URI with a name after it, such as ui://my-server/dashboard; got "${config.uri}".`,
+      `[somamcp] an MCP App page needs a ui:// URI with a name after it and no spaces, such as ui://my-server/dashboard; got "${config.uri}".`,
     )
   const meta = Option(config.ui).fold(
     () => ({}),
