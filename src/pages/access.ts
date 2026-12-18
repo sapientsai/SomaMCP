@@ -96,6 +96,9 @@ const readCookie = (header: string, name: string): Option<string> =>
 
 const NO_STORE = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" }
 
+/** The paths guarded on each app, so a guard can tell when it would overlap another. */
+const guardedPaths = new WeakMap<Hono, List<string>>()
+
 export const createPageAccess = <V>(config: PageAccessConfig): PageAccess<V> => {
   checkConfig(config)
   const { baseUrl, path, store } = config
@@ -199,18 +202,28 @@ export const createPageAccess = <V>(config: PageAccessConfig): PageAccess<V> => 
     c.res.headers.set("Cache-Control", "no-store")
   }
 
-  /** @interop Throws when the server is set up: Hono runs an earlier route first, so the guard would miss it. */
+  /**
+   * @interop Throws when the server is set up, in two cases. Guards that overlap: both would run on the
+   * inner path, so the inner one's links would be refused by the outer. And a route under the path that came
+   * first: Hono runs it first, so the guard would miss it.
+   */
   const mount = (app: Hono): void => {
     if (mounted.has(app)) return
-    const earlier = Option(app.routes.find((route) => isUnder(path, route.path)))
-    if (earlier.isSome())
+    const guarded = Option(guardedPaths.get(app)).getOrElse(() => List.empty<string>())
+    guarded
+      .find((other) => isUnder(other, path) || isUnder(path, other))
+      .forEach((other) => {
+        throw new Error(
+          `[somamcp] page access for ${path} overlaps the one for ${other} on this server, and one can't sit inside another. Use one page access for both, or paths that don't overlap`,
+        )
+      })
+    Option(app.routes.find((route) => isUnder(path, route.path))).forEach((earlier) => {
       throw new Error(
-        `[somamcp] "${earlier.fold(
-          () => "",
-          (route) => route.path,
-        )}" was added before the page access for ${path}, so it would stay open. Add a route with \`protected: <the page access>\` first`,
+        `[somamcp] "${earlier.path}" was added before the page access for ${path}, which would miss it. Add a route with \`protected: <the page access>\` first. If it is the built-in dashboard, pass the page access as \`dashboardAccess\` instead, or set \`enableDashboard: false\``,
       )
+    })
     mounted.add(app)
+    guardedPaths.set(app, guarded.add(path))
     // These answer every method, so nothing else under the path runs for the link route, guarded or not.
     app.get(openPath, showConfirm)
     app.post(openPath, open)
