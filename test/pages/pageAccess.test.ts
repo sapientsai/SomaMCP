@@ -295,6 +295,48 @@ describe("page links", () => {
     ).toThrow(/"\/board\/open" was added before/)
   })
 
+  it.each([
+    ["/board", "/board/admin"],
+    ["/board/admin", "/board"],
+    ["/board", "/board"],
+  ] as const)("refuses overlapping page accesses: %s, then %s", (first, second) => {
+    const access = (path: `/${string}`) =>
+      createPageAccess<Viewer>({ baseUrl: ORIGIN, path, store: createMemoryStore() })
+    const server = createServer({ enableIntrospection: false, name: "s", version: "1.0.0" })
+    const add = (path: `/${string}`) =>
+      server.addRoute({ handler: (c) => c.text("x"), method: "GET", path, protected: access(path) })
+    add(first)
+    expect(() => add(second)).toThrow(`page access for ${second} overlaps the one for ${first}`)
+  })
+
+  it("takes page accesses side by side on one server, and one on two servers", async () => {
+    const access = (path: `/${string}`) =>
+      createPageAccess<Viewer>({ baseUrl: ORIGIN, path, store: createMemoryStore() })
+    const [board, sibling] = [access("/board"), access("/board-old")]
+    for (let i = 0; i < 2; i++) {
+      const server = createServer({ enableIntrospection: false, name: "s", version: "1.0.0" })
+      server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/board", protected: board })
+      server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/board-old", protected: sibling })
+      expect((await server.fetch(new Request(`${ORIGIN}/board`))).status).toBe(401)
+      expect((await server.fetch(new Request(`${ORIGIN}/board-old`))).status).toBe(401)
+    }
+  })
+
+  it("points to dashboardAccess when the built-in dashboard is in the way, and setting it works", () => {
+    const build = (guardDashboard: boolean) => {
+      const pages = createPageAccess<Viewer>({ baseUrl: ORIGIN, path: "/dashboard", store: createMemoryStore() })
+      const server = createServer({
+        dashboardAccess: guardDashboard ? pages : undefined,
+        enableIntrospection: false,
+        name: "s",
+        version: "1.0.0",
+      })
+      server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/dashboard/mine", protected: pages })
+    }
+    expect(() => build(false)).toThrow(/"\/dashboard" was added before.*`dashboardAccess`/)
+    expect(() => build(true)).not.toThrow()
+  })
+
   it("an expired link is refused", async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
     const { pages, server } = setup(createMemoryStore(), { link: 60 })
