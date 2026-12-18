@@ -1,5 +1,6 @@
 import type { GatewayInfo } from "../gateway/types.js"
 import type { ServerCapabilities, ServerHealth } from "../types.js"
+import { escapeHtml, PAGE_SECURITY_HEADERS } from "../utils/html.js"
 import type { ArtifactConfig } from "./types.js"
 
 export const createDashboardArtifact = (
@@ -13,7 +14,8 @@ export const createDashboardArtifact = (
     const connections = getConnections()
     const html = renderDashboard(health, capabilities, connections)
     return new Response(html, {
-      headers: { "Content-Type": "text/html; charset=utf-8" },
+      // Every value is escaped, and the headers forbid scripts, so a remote tool's description cannot run as code.
+      headers: { "Content-Type": "text/html; charset=utf-8", ...PAGE_SECURITY_HEADERS },
     })
   },
   path: "/dashboard",
@@ -30,7 +32,7 @@ const renderDashboard = (
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${health.name} - SomaMCP Dashboard</title>
+  <title>${escapeHtml(health.name)} - SomaMCP Dashboard</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { font-family: system-ui, -apple-system, sans-serif; background: #0a0a0a; color: #e0e0e0; padding: 2rem; }
@@ -54,32 +56,32 @@ const renderDashboard = (
   </style>
 </head>
 <body>
-  <h1>${health.name}</h1>
+  <h1>${escapeHtml(health.name)}</h1>
   <div class="grid">
     <div class="card">
       <h2>Health</h2>
-      <div class="metric"><span class="metric-label">Status:</span> <span class="status ${health.status}">${health.status}</span></div>
+      <div class="metric"><span class="metric-label">Status:</span> <span class="status ${escapeHtml(health.status)}">${escapeHtml(health.status)}</span></div>
       <div class="metric"><span class="metric-label">Uptime:</span> <span class="metric-value">${formatUptime(health.uptime)}</span></div>
       <div class="metric"><span class="metric-label">Sessions:</span> <span class="metric-value">${health.activeSessions}</span></div>
       <div class="metric"><span class="metric-label">Gateways:</span> <span class="metric-value">${health.gateways.connected}/${health.gateways.total}</span></div>
     </div>
     <div class="card">
       <h2>Tools (${capabilities.tools.length})</h2>
-      <ul>${capabilities.tools.map((t) => `<li><strong>${t.name}</strong>${t.description ? ` <span class="desc">${t.description}</span>` : ""}</li>`).join("")}</ul>
+      <ul>${capabilities.tools.map((t) => `<li><strong>${escapeHtml(t.name)}</strong>${t.description ? ` <span class="desc">${escapeHtml(t.description)}</span>` : ""}</li>`).join("")}</ul>
     </div>
     <div class="card">
       <h2>Resources (${capabilities.resources.length})</h2>
-      <ul>${capabilities.resources.map((r) => `<li><strong>${r.name}</strong> <span class="desc">${r.uri}</span></li>`).join("")}</ul>
+      <ul>${capabilities.resources.map((r) => `<li><strong>${escapeHtml(r.name)}</strong> <span class="desc">${escapeHtml(r.uri)}</span></li>`).join("")}</ul>
     </div>
     <div class="card">
       <h2>Prompts (${capabilities.prompts.length})</h2>
-      <ul>${capabilities.prompts.map((p) => `<li><strong>${p.name}</strong>${p.description ? ` <span class="desc">${p.description}</span>` : ""}</li>`).join("")}</ul>
+      <ul>${capabilities.prompts.map((p) => `<li><strong>${escapeHtml(p.name)}</strong>${p.description ? ` <span class="desc">${escapeHtml(p.description)}</span>` : ""}</li>`).join("")}</ul>
     </div>
     ${
       connections.length > 0
         ? `<div class="card">
       <h2>Gateways (${connections.length})</h2>
-      <ul>${connections.map((s) => `<li><strong>${s.name}</strong> <span class="status ${s.status}">${s.status}</span> <span class="desc">${s.url}</span></li>`).join("")}</ul>
+      <ul>${connections.map((s) => `<li><strong>${escapeHtml(s.name)}</strong> <span class="status ${escapeHtml(s.status)}">${escapeHtml(s.status)}</span> <span class="desc">${escapeHtml(s.url)}</span></li>`).join("")}</ul>
     </div>`
         : ""
     }
