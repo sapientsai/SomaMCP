@@ -632,13 +632,16 @@ server.addRoute({
 
 - **`protected: pages`** works on any artifact or route whose path sits under `path`, and `dashboardAccess: pages` puts the built-in `/dashboard` behind it. somamcp throws at registration for a path outside the guard.
 - **The cookie never authenticates `/mcp`.** Pages are checked by the guard, not by `authenticate`, so a website can't make tool calls from a browser that opened a page. A bearer token, in turn, doesn't open a guarded page.
+- **`pages.link(viewer, to)`** opens a page under `path`, such as `/dashboard/item?id=1`; without `to` it opens `path`.
 - **A link works once,** and for `linkLifetime` seconds (default 300). The store's atomic `take` makes sure two opens of one link start one session.
-- **Opening a link takes a click.** A GET shows a button that posts the token back; only the post uses the link up, so a chat client or link preview that fetches the URL doesn't spend it. The post must come from `baseUrl` (its `Origin` header), and its answer is a 303 to the page, so the token leaves the address bar. The pages send `Referrer-Policy: no-referrer` and no scripts.
+- **Opening a link takes a click.** A GET shows a button that posts the token back; only the post uses the link up, so a chat client or link preview that fetches the URL doesn't spend it. The post must come from `baseUrl`, and its answer is a 303 to the page, so the token leaves the address bar.
 - **The cookie** is `HttpOnly`, `SameSite=Lax`, scoped to `path`, `Secure` (with the `__Secure-` prefix) when `baseUrl` is https, and lasts `sessionLifetime` seconds (default 3600) without renewing itself. `pages.end(c)` signs the browser out.
-- **State changes** (any method but GET, HEAD and OPTIONS) under the guard must come from `baseUrl` too, or get a 403.
+- **State changes** (any method but GET, HEAD and OPTIONS) under the guard must come from `baseUrl` too, or get a 403. somamcp reads `Origin`, and `Sec-Fetch-Site` when a page with `Referrer-Policy: no-referrer` makes the browser send `Origin: null`.
+- **Everything under `path` is guarded,** with or without `protected` on it. Routes run in the order they're added, so somamcp throws if one under `path` was added before the guard. It can't see that a wildcard such as `/:page` overlaps: add those after.
+- **Whoever opens the link is the viewer.** Someone can send their own link to another person, who then sees the sender's page, so show on the page whose it is.
 - **What the page knows** is the `viewer` the tool passed to `link`, as JSON. Never pass `context.session` whole: it may hold the provider's tokens, and the store keeps the viewer as written. The store holds only hashes of links and cookies.
 - **Revoking a user** in the OAuth server (`revokeUser`) doesn't end their page sessions; they run out after `sessionLifetime`. Keep it short where that matters.
-- **The store** needs an atomic `take`: `createMemoryStore` from `somamcp/oauth` keeps one process's links, and only one isolate's on Workers, where a link made in one isolate may not open in another. Use `createDurableObjectStore` from `somamcp/cloudflare` there. The OAuth server's store can be shared: page keys start with `page-link:` and `page-session:`.
+- **The store** needs an atomic `take`: `createMemoryStore` from `somamcp/oauth` keeps one process's links, and only one isolate's on Workers, where a link made in one isolate may not open in another. Use `createDurableObjectStore` from `somamcp/cloudflare` there. The OAuth server's store can be shared, and so can one store between guards or servers: a link or cookie for one page access doesn't open another.
 
 ## Telemetry
 

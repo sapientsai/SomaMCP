@@ -10,7 +10,7 @@ import type { Context as HonoContext, Hono, MiddlewareHandler } from "hono"
 
 import type { AtomicTokenStore } from "../oauth/stores/types.js"
 import { randomBytes, sha256, toBase64Url, toHex } from "../utils/bytes.js"
-import { confirmScreen, expiredScreen, forbiddenScreen, signedOutScreen } from "./screens.js"
+import { confirmScreen, expiredScreen, forbiddenScreen, methodScreen, signedOutScreen } from "./screens.js"
 
 export type PageAccessConfig = {
   /** The server's public origin, such as `https://mcp.example.com`. Links start with it; the Host header is never used. */
@@ -69,7 +69,13 @@ const checkConfig = ({ baseUrl, path, linkLifetime, sessionLifetime }: PageAcces
     throw new Error(
       `[somamcp] page access baseUrl must be an origin such as https://mcp.example.com, with no path or trailing slash; got "${baseUrl}"`,
     )
-  if (!PATH_PATTERN.test(path) || path === "/" || path.endsWith("/") || path.includes("//"))
+  if (
+    !PATH_PATTERN.test(path) ||
+    path === "/" ||
+    path.endsWith("/") ||
+    path.includes("//") ||
+    new URL(`${baseUrl}${path}`).pathname !== path
+  )
     throw new Error(`[somamcp] page access path must be a path such as /dashboard, not the root; got "${path}"`)
   List.of(linkLifetime, sessionLifetime).forEach((seconds) => {
     if (seconds !== undefined && !(Number.isInteger(seconds) && seconds > 0))
@@ -79,9 +85,6 @@ const checkConfig = ({ baseUrl, path, linkLifetime, sessionLifetime }: PageAcces
 
 /** Whether `target` is `path` or under it. */
 const isUnder = (path: string, target: string): boolean => target === path || target.startsWith(`${path}/`)
-
-/** The store keeps a token's hash, so reading the store doesn't hand out working links or cookies. */
-const keyFor = async (prefix: string, token: string): Promise<string> => `${prefix}${toHex(await sha256(token))}`
 
 const readCookie = (header: string, name: string): Option<string> =>
   Option(
@@ -105,16 +108,42 @@ export const createPageAccess = <V>(config: PageAccessConfig): PageAccess<V> => 
   const setCookie = (value: string, maxAge: number): string =>
     `${cookieName}=${value}; Max-Age=${String(maxAge)}; Path=${path}; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`
 
+  /**
+   * The store keeps a hash, so reading the store doesn't hand out working links or cookies. The guard's
+   * own address is hashed in too: guards and servers can share a store, and a link or a cookie for one
+   * must mean nothing to another.
+   */
+  const keyFor = async (prefix: string, token: string): Promise<string> =>
+    `${prefix}${toHex(await sha256(`${baseUrl}${path} ${token}`))}`
+
   const viewers = new WeakMap<Request, V>()
   const mounted = new WeakSet<Hono>()
 
-  /** A form post or a state change counts only from this server's own pages. */
-  const sameOrigin = (request: Request): boolean => request.headers.get("origin") === baseUrl
+  /**
+   * A form post or a state change counts only from this server's own pages. Chrome sends `Origin: null`
+   * from a page whose `Referrer-Policy` is `no-referrer`, so then the browser's own `Sec-Fetch-Site`
+   * decides. A bare `null` isn't enough: a sandboxed frame on any site sends it too.
+   */
+  const sameOrigin = (request: Request): boolean => {
+    const origin = request.headers.get("origin")
+    return origin === baseUrl || (origin === "null" && request.headers.get("sec-fetch-site") === "same-origin")
+  }
+
+  /** Whether a link may open `to`: a path, with a query or not, that a browser reads just as it is written. */
+  const opens = (to: string): boolean =>
+    Try(() => new URL(to, baseUrl))
+      .toOption()
+      .exists(
+        (url) =>
+          url.origin === baseUrl &&
+          `${url.pathname}${url.search}${url.hash}` === to &&
+          isUnder(path, url.pathname) &&
+          !isUnder(openPath, url.pathname),
+      )
 
   /** @interop A tool calls it, and a bad `to` is a bug in that tool: it fails the call. */
   const link = async (viewer: V, to: string = path): Promise<string> => {
-    if (!isUnder(path, to) || !PATH_PATTERN.test(to) || to.includes("//") || isUnder(openPath, to))
-      throw new Error(`[somamcp] a page link must open ${path} or a path under it; got "${to}"`)
+    if (!opens(to)) throw new Error(`[somamcp] a page link must open ${path} or a path under it; got "${to}"`)
     const token = toBase64Url(randomBytes(32))
     const record: LinkRecord<V> = { to, viewer }
     await store.save(await keyFor(LINK_PREFIX, token), record, linkLifetime)
@@ -160,7 +189,6 @@ export const createPageAccess = <V>(config: PageAccessConfig): PageAccess<V> => 
   }
 
   const guard: MiddlewareHandler = async (c, next) => {
-    if (c.req.path === openPath) return next()
     if (!SAFE_METHODS.has(c.req.method) && !sameOrigin(c.req.raw)) return forbiddenScreen()
     const session = await sessionFor(c.req.raw)
     if (session.isNone()) return signedOutScreen()
@@ -171,11 +199,22 @@ export const createPageAccess = <V>(config: PageAccessConfig): PageAccess<V> => 
     c.res.headers.set("Cache-Control", "no-store")
   }
 
+  /** @interop Throws when the server is set up: Hono runs an earlier route first, so the guard would miss it. */
   const mount = (app: Hono): void => {
     if (mounted.has(app)) return
+    const earlier = Option(app.routes.find((route) => isUnder(path, route.path)))
+    if (earlier.isSome())
+      throw new Error(
+        `[somamcp] "${earlier.fold(
+          () => "",
+          (route) => route.path,
+        )}" was added before the page access for ${path}, so it would stay open. Add a route with \`protected: <the page access>\` first`,
+      )
     mounted.add(app)
+    // These answer every method, so nothing else under the path runs for the link route, guarded or not.
     app.get(openPath, showConfirm)
     app.post(openPath, open)
+    app.all(openPath, methodScreen)
     app.use(path, guard)
     app.use(`${path}/*`, guard)
   }

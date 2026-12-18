@@ -2,11 +2,16 @@
 
 import { escapeHtml, PAGE_SECURITY_HEADERS } from "../utils/html.js"
 
-/** The page headers, plus `form-action 'self'`: `default-src` doesn't cover where a form may post. */
+/**
+ * The page headers, with two changes. `form-action 'self'`: `default-src` doesn't cover where a form may
+ * post. And `same-origin` in place of `no-referrer`, under which Chrome posts the form with `Origin: null`:
+ * the link's token still never leaves this origin.
+ */
 const SCREEN_HEADERS: Readonly<Record<string, string>> = {
   ...PAGE_SECURITY_HEADERS,
   "Content-Security-Policy": `${PAGE_SECURITY_HEADERS["Content-Security-Policy"] ?? ""}; form-action 'self'`,
   "Content-Type": "text/html; charset=utf-8",
+  "Referrer-Policy": "same-origin",
 }
 
 const STYLE =
@@ -53,3 +58,9 @@ export const signedOutScreen = (): Response =>
 
 export const forbiddenScreen = (): Response =>
   screen(403, "Request refused", "<p>This request didn't come from this site's own pages.</p>")
+
+export const methodScreen = (): Response => {
+  const response = screen(405, "Method not allowed", "<p>Open this link in a browser.</p>")
+  response.headers.set("Allow", "GET, HEAD, POST")
+  return response
+}

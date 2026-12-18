@@ -171,7 +171,6 @@ describe("page links", () => {
     expect(html).toContain(`value="${tokenOf(link)}"`)
     expect(html).not.toContain("<script")
     expect(shown.headers.get("content-security-policy")).toContain("form-action 'self'")
-    expect(shown.headers.get("referrer-policy")).toBe("no-referrer")
     expect((await server.fetch(new Request(link, { method: "HEAD" }))).status).toBe(200)
     expect((await server.fetch(new Request(link))).status).toBe(200)
     expect((await openLink(server, link)).status).toBe(303)
@@ -213,6 +212,87 @@ describe("page links", () => {
       }),
     )
     expect(empty.status).toBe(410)
+  })
+
+  it("opens with the headers Chrome sends from a page that hides its referrer, but not from a sandboxed frame", async () => {
+    const { pages, server } = setup()
+    const link = await pages.link({ user: "alice" })
+    // The button page itself mustn't hide it: under no-referrer, Chrome posts the form with Origin: null.
+    expect((await server.fetch(new Request(link))).headers.get("referrer-policy")).toBe("same-origin")
+    const post = (site: string) =>
+      server.fetch(
+        new Request(`${ORIGIN}/dashboard/_open`, {
+          body: new URLSearchParams({ t: tokenOf(link) }),
+          headers: { origin: "null", "sec-fetch-site": site },
+          method: "POST",
+        }),
+      )
+    expect((await post("cross-site")).status).toBe(403)
+    expect((await post("same-site")).status).toBe(403)
+    expect((await post("same-origin")).status).toBe(303)
+  })
+
+  it("the link route answers other methods itself, and no guarded route gets them", async () => {
+    const { pages, server } = setup()
+    server.addRoute({
+      handler: (c) => c.text("deleted"),
+      method: ["DELETE", "PUT"],
+      path: "/dashboard/:id",
+      protected: pages,
+    })
+    for (const method of ["DELETE", "PUT"]) {
+      const response = await server.fetch(new Request(`${ORIGIN}/dashboard/_open`, { method }))
+      expect(response.status).toBe(405)
+      expect(response.headers.get("allow")).toBe("GET, HEAD, POST")
+    }
+  })
+
+  it.each([
+    ["two paths on one server", ORIGIN, "/admin"],
+    ["one path on two servers", "https://other.example", "/dashboard"],
+  ] as const)("keeps guards that share a store apart: %s", async (_name, baseUrl, path) => {
+    const store = createMemoryStore()
+    const { pages, server } = setup(store)
+    const other = createPageAccess<Viewer>({ baseUrl, path, store })
+    const second = createServer({ enableDashboard: false, enableIntrospection: false, name: "s", version: "1.0.0" })
+    second.addRoute({ handler: (c) => c.text("in"), method: "GET", path, protected: other })
+    const openSecond = (link: string) =>
+      second.fetch(
+        new Request(`${baseUrl}${path}/_open`, {
+          body: new URLSearchParams({ t: tokenOf(link) }),
+          headers: { origin: baseUrl },
+          method: "POST",
+        }),
+      )
+    const visit = (cookie: string) => second.fetch(new Request(`${baseUrl}${path}`, { headers: { cookie } }))
+
+    const own = cookiePair(await openSecond(await other.link({ user: "admin" })))
+    expect((await visit(own)).status).toBe(200)
+
+    expect((await openSecond(await pages.link({ user: "alice" }))).status).toBe(410)
+    const value = (await signIn(server, pages)).split("=")[1] ?? ""
+    expect((await visit(`${own.split("=")[0] ?? ""}=${value}`)).status).toBe(401)
+  })
+
+  it("guards an unprotected artifact under the path, though it's listed first", async () => {
+    const pages = createPageAccess<Viewer>({ baseUrl: ORIGIN, path: "/dashboard", store: createMemoryStore() })
+    const server = createServer({
+      artifacts: [{ content: "x", contentType: "text/plain", path: "/dashboard/notes", type: "static" }],
+      dashboardAccess: pages,
+      enableIntrospection: false,
+      name: "s",
+      version: "1.0.0",
+    })
+    expect((await server.fetch(new Request(`${ORIGIN}/dashboard/notes`))).status).toBe(401)
+  })
+
+  it("throws when a route under the path was added before the guard", () => {
+    const pages = createPageAccess<Viewer>({ baseUrl: ORIGIN, path: "/board", store: createMemoryStore() })
+    const server = createServer({ enableIntrospection: false, name: "s", version: "1.0.0" })
+    server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/board/open" })
+    expect(() =>
+      server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/board", protected: pages }),
+    ).toThrow(/"\/board\/open" was added before/)
   })
 
   it("an expired link is refused", async () => {
@@ -301,7 +381,7 @@ describe("page access config", () => {
     },
   )
 
-  it.each(["/", "/dashboard/", "/a//b", "/a b", "/a?x"])("refuses path %s", (path) => {
+  it.each(["/", "/dashboard/", "/a//b", "/a/../b", "/a b", "/a?x"])("refuses path %s", (path) => {
     expect(() => createPageAccess({ baseUrl: ORIGIN, path: path as `/${string}`, store })).toThrow(/path must be/)
   })
 
@@ -312,18 +392,26 @@ describe("page access config", () => {
     )
   })
 
-  it.each(["/other", "/dashboardish", "/dashboard/_open", "/dashboard//x", "https://evil.example/dashboard"])(
-    "refuses a link to %s",
-    async (to) => {
-      const pages = createPageAccess<Viewer>({ baseUrl: ORIGIN, path: "/dashboard", store })
-      await expect(pages.link({ user: "a" }, to)).rejects.toThrow(/must open \/dashboard/)
-    },
-  )
+  it.each([
+    "/other",
+    "/dashboardish",
+    "/dashboard/_open",
+    "/dashboard/_open?t=x",
+    "/dashboard/../mcp",
+    "/dashboard/%2e%2e/mcp",
+    "/dashboard/./_open",
+    "//evil.example/dashboard",
+    "/dashboard/a\nb",
+    "https://evil.example/dashboard",
+  ])("refuses a link to %s", async (to) => {
+    const pages = createPageAccess<Viewer>({ baseUrl: ORIGIN, path: "/dashboard", store })
+    await expect(pages.link({ user: "a" }, to)).rejects.toThrow(/must open \/dashboard/)
+  })
 
   it("a link can open a page under the path", async () => {
     const { pages, server } = setup()
-    const opened = await openLink(server, await pages.link({ user: "a" }, "/dashboard/data"))
-    expect(opened.headers.get("location")).toBe("/dashboard/data")
+    const opened = await openLink(server, await pages.link({ user: "a" }, "/dashboard/data?id=1"))
+    expect(opened.headers.get("location")).toBe("/dashboard/data?id=1")
   })
 
   it("refuses a guarded route or dashboard outside the guard's path", () => {

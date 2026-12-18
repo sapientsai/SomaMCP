@@ -32,8 +32,8 @@ export type SomaServerOptions<T extends SessionAuth = SessionAuth> = ServerConfi
   backendOptions?: Record<string, unknown>
   build?: BuildInfo
   /**
-   * Opens the built-in `/dashboard` with page links, from `createPageAccess` with a `path` of
-   * `/dashboard` or above it, instead of the bearer token `authenticate` reads.
+   * Opens the built-in `/dashboard` with page links, from `createPageAccess` with the `path`
+   * `/dashboard`, instead of the bearer token `authenticate` reads.
    */
   dashboardAccess?: PageGuard
   enableDashboard?: boolean

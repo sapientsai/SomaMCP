@@ -9,11 +9,16 @@ export const registerArtifacts = (
   artifacts: ReadonlyArray<ArtifactConfig>,
   authenticate?: ArtifactAuthenticate,
 ): void => {
+  // Guards first: a guard covers everything under its path, whichever artifact is listed first.
   artifacts.forEach((artifact) => {
     if (isPageGuard(artifact.protected)) {
       checkGuarded(artifact.protected, artifact.path)
       artifact.protected.mount(app)
-    } else if (artifact.protected) {
+    }
+  })
+
+  artifacts.forEach((artifact) => {
+    if (artifact.protected === true) {
       app.use(artifact.path, createAuthMiddleware({ authenticate }))
     }
 
