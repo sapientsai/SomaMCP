@@ -531,7 +531,7 @@ describe("the hook", () => {
     expect((await answer).said).toContain("503 server_error")
     expect(logger.error).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(
-        /took over 8 seconds, so it was given up\. It was still in accessTokenClaims \(\d+ ms\), after client authentication \(\d+ ms\), checking the assertion with its issuer's keys \(\d+ ms\), recording it as used \(\d+ ms\)\.$/,
+        /took over 8 seconds, so it was given up\. It was still in accessTokenClaims \(\d+ ms\), after client authentication \(\d+ ms\), checking the assertion with its issuer's keys \(\d+ ms\)\.$/,
       ),
     )
   })
@@ -547,12 +547,78 @@ describe("the hook", () => {
         asked.resolve()
         return new Promise(() => {})
       })
-    const { exchange, logger, seen } = setup({ store: { ...createMemoryStore(), add } })
+    const { exchange, logger } = setup({ store: { ...createMemoryStore(), add } })
     const answer = exchange()
     await asked.promise
     await vi.advanceTimersByTimeAsync(8_000)
     expect((await answer).said).toContain("503 server_error")
-    expect(logger.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("still in recording it as used ("))
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("still in recording the assertion as used ("),
+    )
+  })
+
+  it.each<[string, AccessTokenClaims]>([
+    ["throws", () => Promise.reject(new Error("directory down"))],
+    ["gives no sub", () => ({ claims: {} })],
+    ["refuses", () => ({ refuse: "Not yet." })],
+  ])("leaves the assertion good for another try when the hook %s", async (_name, failing) => {
+    const hook = vi.fn<AccessTokenClaims>(directory).mockImplementationOnce(failing)
+    const { exchange } = setup({ accessTokenClaims: hook })
+    const assertion = await identity()
+    expect((await exchange({}, { assertion })).status).not.toBe(200)
+    expect((await exchange({}, { assertion })).status).toBe(200)
+    expect((await exchange({}, { assertion })).said).toContain("it was already used")
+  })
+
+  it("leaves the assertion good for another try when the hook answers after the give-up", async () => {
+    fakeTimers()
+    const asked = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<void>()
+    const hook = vi.fn<AccessTokenClaims>(directory).mockImplementationOnce(async (user) => {
+      asked.resolve()
+      await late.promise
+      return directory(user)
+    })
+    const store = createMemoryStore()
+    const add = vi.spyOn(store, "add" as never)
+    const { exchange } = setup({ accessTokenClaims: hook, store })
+    const assertion = await identity()
+    const answer = exchange({}, { assertion })
+    await asked.promise
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect((await answer).said).toContain("503 server_error")
+    late.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    // Only the client's own proof was recorded.
+    expect(add).toHaveBeenCalledOnce()
+    expect((await exchange({}, { assertion })).status).toBe(200)
+  })
+
+  it("is not asked once the exchange was given up", async () => {
+    fakeTimers()
+    const reading = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<void>()
+    const store = createMemoryStore()
+    const { exchange, seen } = setup({
+      store: {
+        ...store,
+        // The last thing read before the hook: the issuer's keys.
+        save: async (key, value, ttl) => {
+          await store.save(key, value, ttl)
+          if ((value as { url?: string }).url !== "https://identity.example/keys") return
+          reading.resolve()
+          await late.promise
+        },
+      },
+    })
+    const answer = exchange()
+    await reading.promise
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect((await answer).said).toContain("503 server_error")
+    late.resolve()
+    // Time enough to check the signature and go on to the hook, if it would.
+    vi.useRealTimers()
+    await new Promise((resolve) => setTimeout(resolve, 50))
     expect(seen).toEqual([])
   })
 

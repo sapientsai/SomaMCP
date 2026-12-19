@@ -7,6 +7,7 @@ import { z } from "zod"
 
 import type { Logger } from "../types/server.js"
 import { toBase64, utf8 } from "../utils/bytes.js"
+import { within } from "./budget.js"
 import { OAuthError } from "./errors.js"
 import type { UpstreamTokens } from "./records.js"
 
@@ -108,6 +109,8 @@ const failureFrom = (status: number, body: string): OAuthError =>
       (error) => OAuthError.providerRejected(error.error, Option(error.error_description)),
     )
 
+const noAnswer = (): OAuthError => OAuthError.providerUnavailable("The provider did not answer in time.")
+
 const isTimeout = (cause: unknown): boolean =>
   cause instanceof Error && (cause.name === "TimeoutError" || cause.name === "AbortError")
 
@@ -166,13 +169,27 @@ export const createUpstream = (
     tokenType: body.token_type ?? "Bearer",
   })
 
-  const requestTokens = async (
+  const requestTokens = (
     fields: Record<string, string>,
     scope: ReadonlyArray<string>,
     previousRefresh: Option<string>,
+  ): Promise<Either<OAuthError, UpstreamTokens>> =>
+    // Timed as well as aborted: a custom fetch may not heed the signal, and would hold the sign-in forever.
+    within(
+      (signal) => askForTokens(fields, scope, previousRefresh, signal),
+      config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      noAnswer,
+    )
+
+  const askForTokens = async (
+    fields: Record<string, string>,
+    scope: ReadonlyArray<string>,
+    previousRefresh: Option<string>,
+    signal: AbortSignal,
   ): Promise<Either<OAuthError, UpstreamTokens>> => {
     const unreachable = (cause: unknown): OAuthError => {
-      if (isTimeout(cause)) return OAuthError.providerUnavailable("The provider did not answer in time.")
+      // Once the time is up, the client has its answer, and what comes of the fetch is no news.
+      if (signal.aborted || isTimeout(cause)) return noAnswer()
       options.logger.error("[somamcp/oauth] could not reach the token endpoint:", cause)
       return OAuthError.providerUnavailable("The provider could not be reached.")
     }
@@ -202,7 +219,7 @@ export const createUpstream = (
       },
       // The Response itself, so parseTokenResponse reads it as JSON or a form by its content type.
       parseAs: "raw",
-      signal: AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      signal,
     })
     // run() keeps typed failures in a Left; anything it throws counts as unreachable, as before.
     const result = (await Try.fromPromise(sent.run())).fold(

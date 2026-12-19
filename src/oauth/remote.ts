@@ -34,18 +34,23 @@ const maxAgeOf = (response: Response): Option<number> => {
   return Option(/(?:^|,)\s*max-age=(\d+)/i.exec(header)?.[1]).map(Number)
 }
 
+/** Lets go of a body nobody will read. */
+const discard = (response: Response): void => void response.body?.cancel().catch(() => {})
+
 const read = async (response: Response, maxBytes: number): Promise<Either<RemoteProblem, RemoteJson>> => {
   if (response.status !== 200) {
-    void response.body?.cancel().catch(() => {})
+    discard(response)
     const transient = response.status >= 500 || response.status === 429 || response.status === 408
     return notRetrieved(`it answered with status ${response.status}`, transient)
   }
   return (await readBounded(response, maxBytes)).fold(
-    (problem) =>
-      problem === "too large"
-        ? Left<RemoteProblem, RemoteJson>({ _tag: "Unusable", reason: `it is over ${maxBytes} bytes` })
-        : // Cut off partway, which says nothing about the document.
-          notRetrieved("the connection dropped", true),
+    (problem) => {
+      // Cut off partway, which says nothing about the document.
+      if (problem === "unreadable") return notRetrieved("the connection dropped", true)
+      // One refused for the length it declares was never read.
+      discard(response)
+      return Left<RemoteProblem, RemoteJson>({ _tag: "Unusable", reason: `it is over ${maxBytes} bytes` })
+    },
     (text) =>
       Try(() => JSON.parse(text) as unknown).fold(
         () => Left<RemoteProblem, RemoteJson>({ _tag: "Unusable", reason: "it is not JSON" }),
@@ -61,20 +66,21 @@ export const fetchJson = (
   maxBytes: number,
   timeoutMs = TIMEOUT_MS,
 ): Promise<Either<RemoteProblem, RemoteJson>> => {
-  const controller = new AbortController()
-  const { signal } = controller
-  const work = Promise.resolve()
-    .then(() => fetch(url, { headers: { Accept: "application/json" }, redirect: "manual", signal }))
-    .then((response) => read(response, maxBytes))
-  const answer = Try.fromPromise(work).then((tried) =>
-    tried.fold(
+  const ask = async (signal: AbortSignal): Promise<Either<RemoteProblem, RemoteJson>> =>
+    (
+      await Try.fromPromise(
+        Promise.resolve()
+          .then(() => fetch(url, { headers: { Accept: "application/json" }, redirect: "manual", signal }))
+          .then((response) => read(response, maxBytes)),
+      )
+    ).fold(
       () => notRetrieved("it could not be reached", true),
       (result) => result,
-    ),
-  )
+    )
   // Timed as well as aborted: a custom fetch may not heed the signal, and the limit must cover the body too.
-  return within<RemoteProblem, RemoteJson>(answer, timeoutMs, () => {
-    controller.abort(new DOMException("The fetch took too long.", "TimeoutError"))
-    return { _tag: "NotRetrieved", reason: "it took too long", transient: true }
-  })
+  return within<RemoteProblem, RemoteJson>(ask, timeoutMs, () => ({
+    _tag: "NotRetrieved",
+    reason: "it took too long",
+    transient: true,
+  }))
 }

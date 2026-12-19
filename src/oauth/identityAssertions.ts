@@ -13,7 +13,7 @@ import { decodeJwt, type JSONWebKeySet, type JWTPayload } from "jose"
 import type { Logger } from "../types/server.js"
 import type { AssertionClaimsSource } from "./accessClaims.js"
 import { type Assertion, readKeySet, verifyAssertion } from "./assertions.js"
-import type { Steps } from "./budget.js"
+import type { Run } from "./budget.js"
 import { OAuthError as Errors, type OAuthError } from "./errors.js"
 import type { JwtSigner } from "./jwt.js"
 import type { ClientDocument, Records } from "./records.js"
@@ -192,18 +192,19 @@ export const createAssertionGrant = (
     return { access_token: token, expires_in: lifetime, scope: scope.join(" "), token_type: "Bearer" }
   }
 
-  /** After the assertion checks out: whom the hook says it is for, then the token. */
+  /**
+   * After the assertion checks out: whom the hook says it is for, then the token. The assertion is used up only
+   * when a token is about to be issued, so a client told to try again can send the same one.
+   */
   const answer = async (
     assertion: Assertion,
     issuer: string,
     client: ClientDocument,
     audience: string,
     scope: ReadonlyArray<string>,
-    steps: Steps,
+    { signal, steps }: Run,
   ): Promise<Either<OAuthError, AssertionToken>> => {
-    steps.enter("recording it as used")
-    const spent = await useOnce(issuer, assertion)
-    if (spent.isSome()) return Left(spent.getOrElse(() => Errors.assertionUnchecked()))
+    if (signal.aborted) return Left(Errors.assertionUnchecked())
     steps.enter("accessTokenClaims")
     return (
       await claimsFor({ claims: assertion.claims, clientId: client.clientId, issuer, resource: audience })
@@ -215,26 +216,33 @@ export const createAssertionGrant = (
           logger.error("[somamcp/oauth] nothing was issued: accessTokenClaims gave no sub for an identity assertion.")
           return Left(Errors.signInUnchecked())
         }
-        steps.enter("signing the token")
-        return Right(
-          await issue(
-            outcome.access.getOrElse(() => ({})),
-            audience,
-            client.clientId,
-            scope,
-          ),
+        if (signal.aborted) return Left(Errors.assertionUnchecked())
+        steps.enter("recording the assertion as used")
+        return (await useOnce(issuer, assertion)).foldAsync<Either<OAuthError, AssertionToken>>(
+          async () => {
+            steps.enter("signing the token")
+            return Right(
+              await issue(
+                outcome.access.getOrElse(() => ({})),
+                audience,
+                client.clientId,
+                scope,
+              ),
+            )
+          },
+          (spent) => Promise.resolve(Left(spent)),
         )
       },
     )
   }
 
-  /** The token for `request`, from a client that has proved who it is. Tells `steps` how far it has got. */
+  /** The token for `request`, from a client that has proved who it is. Tells `run` how far it has got. */
   const exchange = async (
     request: AssertionRequest,
     client: ClientDocument,
-    steps: Steps,
+    run: Run,
   ): Promise<Either<OAuthError, AssertionToken>> => {
-    steps.enter("checking the assertion with its issuer's keys")
+    run.steps.enter("checking the assertion with its issuer's keys")
     const token = request.assertion ?? ""
     if (token === "") return Left(Errors.invalidRequest("The request needs an assertion."))
     const unverified = Try(() => decodeJwt(token)).toOption()
@@ -262,7 +270,7 @@ export const createAssertionGrant = (
                   )
                   .foldAsync<Either<OAuthError, AssertionToken>>(
                     (problem) => Left(problem),
-                    ({ audience, scope }) => answer(assertion, entry.issuer, client, audience, scope, steps),
+                    ({ audience, scope }) => answer(assertion, entry.issuer, client, audience, scope, run),
                   ),
               (problem) => Left(problem),
             ),

@@ -21,7 +21,7 @@ describe("within", () => {
     ["a failure", Left<string, number>("refused")],
   ])("passes on %s in time, clears its timer and never calls late", async (_name, answer) => {
     const late = vi.fn(() => "late")
-    expect(await within(Promise.resolve(answer), 100, late)).toEqual(answer)
+    expect(await within(() => Promise.resolve(answer), 100, late)).toEqual(answer)
     expect(vi.getTimerCount()).toBe(0)
     await vi.advanceTimersByTimeAsync(1_000)
     expect(late).not.toHaveBeenCalled()
@@ -29,7 +29,7 @@ describe("within", () => {
 
   it("passes on a rejection, and clears its timer", async () => {
     const late = vi.fn(() => "late")
-    await expect(within(Promise.reject(new Error("down")), 100, late)).rejects.toThrow("down")
+    await expect(within(() => Promise.reject(new Error("down")), 100, late)).rejects.toThrow("down")
     expect(vi.getTimerCount()).toBe(0)
     expect(late).not.toHaveBeenCalled()
   })
@@ -37,8 +37,19 @@ describe("within", () => {
   it("answers late once when the time is up, and drops what the work says after that", async () => {
     const late = vi.fn(() => "late")
     const slow = Promise.withResolvers<Either<string, number>>()
-    const answer = within(slow.promise, 100, late)
-    await vi.advanceTimersByTimeAsync(100)
+    const signals: AbortSignal[] = []
+    const answer = within(
+      (signal) => {
+        signals.push(signal)
+        return slow.promise
+      },
+      100,
+      late,
+    )
+    await vi.advanceTimersByTimeAsync(99)
+    expect(signals[0]?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(signals[0]?.aborted).toBe(true)
     // A rejection nobody handled would fail the run.
     slow.reject(new Error("too late to matter"))
     expect(await answer).toEqual(Left("late"))
@@ -85,6 +96,14 @@ describe("fetchJson", () => {
     expect(vi.getTimerCount()).toBe(0)
     await vi.advanceTimersByTimeAsync(1_000)
     expect(signals.map(({ aborted }) => aborted)).toEqual([false])
+  })
+
+  it("lets go of a body it refuses for the length it declares", async () => {
+    const cancel = vi.fn()
+    const body = new ReadableStream({ cancel })
+    const { result } = asked(() => Promise.resolve(new Response(body, { headers: { "content-length": "5000" } })))
+    expect(await result).toEqual(Left({ _tag: "Unusable", reason: "it is over 1000 bytes" }))
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it.each([

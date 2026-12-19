@@ -1,3 +1,4 @@
+import { Left } from "functype"
 import { describe, expect, it, vi } from "vitest"
 
 import { toWireError } from "../../../src/oauth/errors.js"
@@ -164,6 +165,25 @@ describe("calling the provider's token endpoint", () => {
       _tag: "ProviderUnavailable",
       reason: "The provider did not answer in time.",
     })
+  })
+
+  it.each([
+    ["never answers", () => new Promise<Response>(() => {})],
+    ["sends headers and then no body", () => Promise.resolve(new Response(new ReadableStream()))],
+  ])("gives up in time on a fetch that ignores its signal and %s", async (_name, fetch) => {
+    expect(await exchange(fetch, 20)).toEqual(
+      Left({ _tag: "ProviderUnavailable", reason: "The provider did not answer in time." }),
+    )
+  })
+
+  it("says nothing of a fetch that fails after the give-up", async () => {
+    const said = vi.spyOn(quiet, "error")
+    const late = Promise.withResolvers<Response>()
+    await exchange(() => late.promise, 20)
+    late.reject(new TypeError("socket closed"))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(said).not.toHaveBeenCalled()
+    said.mockRestore()
   })
 
   it("reports a network failure as the provider being unreachable", async () => {

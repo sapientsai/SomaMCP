@@ -3,13 +3,24 @@ import type { Either } from "functype"
 import { Left, Ref } from "functype"
 
 /**
- * `work`'s answer, or `late`'s once `ms` have passed without one. `late` runs only then: the timer is cleared
- * as soon as `work` settles. Nothing stops `work`, so what it still does after that goes on, and its answer
- * is dropped.
+ * What `start` answers, or `late`'s answer once `ms` have passed without one. `late` runs only then: the timer
+ * is cleared as soon as the work settles.
+ *
+ * The work gets a signal that aborts when its time is up. Nothing else stops it: what doesn't heed the signal
+ * goes on, and its answer is dropped. So check the signal before doing what only an answered request should.
  */
-export const within = <E, A>(work: Promise<Either<E, A>>, ms: number, late: () => E): Promise<Either<E, A>> =>
+export const within = <E, A>(
+  start: (signal: AbortSignal) => Promise<Either<E, A>>,
+  ms: number,
+  late: () => E,
+): Promise<Either<E, A>> =>
   new Promise((resolve, reject) => {
-    const timer = setTimeout(() => resolve(Left(late())), ms)
+    const controller = new AbortController()
+    const work = start(controller.signal)
+    const timer = setTimeout(() => {
+      controller.abort(new DOMException(`No answer within ${ms} ms.`, "TimeoutError"))
+      resolve(Left(late()))
+    }, ms)
     work.finally(() => clearTimeout(timer)).then(resolve, reject)
   })
 
@@ -40,3 +51,6 @@ export const createSteps = (first: string) => {
 }
 
 export type Steps = ReturnType<typeof createSteps>
+
+/** What timed work is handed: whether its time is up, and where to say how far it has got. */
+export type Run = { readonly signal: AbortSignal; readonly steps: Steps }
