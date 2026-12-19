@@ -21,7 +21,8 @@ export type RemoteProblem =
   /** It answered, and what it answered can't be used. */
   | { readonly _tag: "Unusable"; readonly reason: string }
 
-const TIMEOUT_MS = 3_000
+/** The JWT bearer grant may fetch four of these, and Claude waits 10 seconds for an answer. */
+const TIMEOUT_MS = 2_000
 
 const notRetrieved = (reason: string, transient: boolean): Either<RemoteProblem, RemoteJson> =>
   Left({ _tag: "NotRetrieved", reason, transient })

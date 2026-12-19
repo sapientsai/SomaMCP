@@ -13,7 +13,7 @@ const ALGORITHMS = ["ES256", "RS256"]
 /** In seconds: how far the signer's clock may be from this one. */
 export const SKEW = 60
 
-/** In seconds: how far ahead an `exp` may be, which bounds how long its `jti` is remembered. */
+/** In seconds: how far ahead an `exp` may be, with `SKEW` on top, which bounds how long its `jti` is remembered. */
 const LONGEST = 3_600
 
 export type Assertion = {
@@ -43,10 +43,17 @@ export const readKeySet = (body: unknown): Option<JSONWebKeySet> => {
   return parsed.success ? Option(parsed.data as unknown as JSONWebKeySet) : Option.none()
 }
 
-const typeOf = (typ: unknown): string =>
-  String(typ ?? "")
-    .toLowerCase()
-    .replace(/^application\//, "")
+/** A header's `typ` as `types` has it, or none when it is not text: a header can hold anything. */
+const typeOf = (typ: unknown): Option<string> =>
+  typ === undefined
+    ? Option("")
+    : Option(typ)
+        .filter((value) => typeof value === "string")
+        .map((value) =>
+          String(value)
+            .toLowerCase()
+            .replace(/^application\//, ""),
+        )
 
 /** Why the claims can't be accepted, beyond what `jose` checks, if they can't. */
 const problemWith = (claims: JWTPayload, audience: string, now: number): Option<string> => {
@@ -83,7 +90,7 @@ export const verifyAssertion = async (
     .toOption()
     .map(({ typ }) => typeOf(typ))
   if (typed.isNone()) return Left(refuse("it is not a JWT"))
-  if (!typed.exists((typ) => types.includes(typ))) return Left(refuse("its typ is wrong"))
+  if (!typed.exists((typ) => typ.exists((name) => types.includes(name)))) return Left(refuse("its typ is wrong"))
 
   const check = (set: JSONWebKeySet) =>
     // Built inside the promise: jose throws on a set it can't read.
@@ -100,7 +107,8 @@ export const verifyAssertion = async (
       () =>
         Right({
           claims,
-          deadUntil: new Date((Number(claims.exp) + SKEW) * 1000),
+          // Rounded up: jose compares with the clock rounded down, so a fraction would outlast the record.
+          deadUntil: new Date((Math.ceil(Number(claims.exp)) + SKEW) * 1000),
           jti: String(claims.jti),
         }),
       (reason) => Left(refuse(reason)),

@@ -3,7 +3,7 @@
 // Kept in the store, because Worker isolates share no memory, and for as long as the answer's `Cache-Control`
 // allows, within an hour: a key its owner withdrew must stop working soon.
 import type { Either } from "functype"
-import { Left, type Option, Right } from "functype"
+import { Left, type Option, Right, Try } from "functype"
 
 import type { Logger } from "../types/server.js"
 import { OAuthError as Errors, type OAuthError } from "./errors.js"
@@ -12,20 +12,20 @@ import { type Fetch, fetchJson, type RemoteProblem } from "./remote.js"
 
 const MAX_BYTES = 64 * 1024
 
-/** In seconds: how long an answer counts as fresh, whatever its `Cache-Control` says, and without one. */
+/** In seconds: how long an answer counts as fresh. `least` holds even for `no-store`, or each sign-in would fetch. */
 const FRESH = { least: 60, most: 3_600, unsaid: 600 } as const
 
 /** How long past that it still serves, while its server can't be reached. */
 const STALE = 3_600
 
-/** How long a failed fetch is remembered, so a burst of requests asks once. */
+/** How long a failed fetch is remembered. Requests that come while the first is still asking each ask too. */
 const RETRY = 10
 
-/** The least time between two fetches of one URL that were asked for with `again`. */
+/** How old an answer must be before `again` fetches anew. Requests at the same moment may each do so. */
 const AGAIN = 30
 
 export type LoadOptions<A> = {
-  /** Fetch even when there is a fresh copy, such as for a key it lacks. At most once every 30 seconds. */
+  /** Fetch even when there is a fresh copy, such as for a key it lacks, if that copy is over 30 seconds old. */
   readonly again?: boolean
   /** The answer as the caller needs it, or none when it can't be used. */
   readonly read: (body: unknown) => Option<A>
@@ -37,8 +37,7 @@ const inSeconds = (seconds: number): Date => new Date(Date.now() + seconds * 100
 const longAgo = (at: Date, seconds: number): boolean => Date.now() - at.getTime() >= seconds * 1000
 
 export const createRemoteCache = (fetch: Fetch, records: Records, logger: Pick<Logger, "warn">) => {
-  /** What `url` answers, from the store while it is fresh. The caller has checked that it may be fetched. */
-  const load = async <A>(
+  const loadKept = async <A>(
     url: string,
     { again = false, read, timeoutMs }: LoadOptions<A>,
   ): Promise<Either<OAuthError, A>> => {
@@ -55,7 +54,12 @@ export const createRemoteCache = (fetch: Fetch, records: Records, logger: Pick<L
 
     const failed = (problem: RemoteProblem): Promise<Either<OAuthError, A>> =>
       last
-        .filter(() => problem._tag === "NotRetrieved" && problem.transient)
+        .filter(
+          ({ record }) =>
+            (problem._tag === "NotRetrieved" && problem.transient) ||
+            // Anyone can name a made-up key and bring on a fetch, so a bad answer to one can't push out fresh keys.
+            record.freshUntil.getTime() > Date.now(),
+        )
         .foldAsync<Either<OAuthError, A>>(
           async () => {
             await records.remote.save({ askedAt: new Date(), freshUntil: new Date(), keepUntil: inSeconds(RETRY), url })
@@ -105,6 +109,19 @@ export const createRemoteCache = (fetch: Fetch, records: Records, logger: Pick<L
       ({ value }) => Promise.resolve(Right(value)),
     )
   }
+
+  /**
+   * What `url` answers, from the store while it is fresh. The caller has checked that it may be fetched. Never
+   * rejects: a store that fails makes it unavailable, as a host that fails does.
+   */
+  const load = async <A>(url: string, options: LoadOptions<A>): Promise<Either<OAuthError, A>> =>
+    (await Try.fromPromise(loadKept(url, options))).fold(
+      (error) => {
+        logger.warn(`[somamcp/oauth] the store failed while looking up ${url}:`, error)
+        return Left<OAuthError, A>(Errors.assertionUnchecked())
+      },
+      (answer) => answer,
+    )
 
   return { load }
 }

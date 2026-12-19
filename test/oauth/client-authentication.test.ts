@@ -168,6 +168,17 @@ describe("a client_assertion that doesn't", () => {
     expect(answered).toContain(reason)
   })
 
+  it.each<[string, unknown]>([
+    ["an object that throws when read as text", { toString: 1 }],
+    ["a list", ["JWT"]],
+    ["null", null],
+    ["a number", 7],
+  ])("is refused when its typ is %s", async (_name, typ) => {
+    const [, claims, signature] = (await sign()).split(".")
+    const header = Buffer.from(JSON.stringify({ alg: "ES256", kid: "k1", typ })).toString("base64url")
+    expect(await setup().ask(`${header}.${claims}.${signature}`)).toContain("its typ is wrong")
+  })
+
   it("is refused when another key made it under the same kid", async () => {
     expect(await setup().ask(await sign({}, {}, signers.stranger))).toContain("signature can't be verified")
   })
@@ -295,6 +306,28 @@ describe("a client_assertion used again", () => {
     expect(saved[0]).toBeLessThanOrEqual(211)
   })
 
+  it("is remembered past the last moment it could pass, when its exp is no whole number", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-19T00:00:00Z"), toFake: ["Date"] })
+    const { ask } = setup()
+    const start = Date.now()
+    const assertion = await sign({ exp: start / 1000 + 100.9 })
+    // Late in a second, so the time left rounds up to less than jose still allows.
+    vi.setSystemTime(start + 990)
+    expect(await ask(assertion)).toBe("ok")
+    for (const after of [160_500, 160_950, 160_999, 161_001, 162_000]) {
+      vi.setSystemTime(start + after)
+      expect(await ask(assertion)).toContain("400 invalid_client")
+    }
+  })
+
+  it.each<[string, Partial<TokenStore>]>([
+    ["can't read", { get: () => Promise.reject(new Error("down")) }],
+    ["can't save", { save: () => Promise.reject(new Error("down")) }],
+  ])("is a server_error when the store %s its signer's keys", async (_name, broken) => {
+    const { ask } = setup({ store: { ...createMemoryStore(), ...broken } })
+    expect(await ask(await sign())).toContain("503 server_error")
+  })
+
   it.each<[string, Partial<TokenStore>]>([
     ["fails", { add: () => Promise.reject(new Error("down")) }],
     [
@@ -343,6 +376,18 @@ describe("the client's keys", () => {
     expect(fetched).toHaveLength(2)
     // The key its owner withdrew stopped working with the new set.
     expect(await ask(await sign())).toContain("none of the signer's keys")
+  })
+
+  it("aren't pushed out by a made-up key, while they are fresh", async () => {
+    clock()
+    const { answer, ask } = setup()
+    await ask(await sign())
+    answer.now = () => new Response(null, { status: 403 })
+    at("2026-12-19T00:00:31Z")
+    expect(await ask(await sign({}, { kid: "made-up" }))).toContain("none of the signer's keys")
+    expect(await ask(await sign())).toBe("ok")
+    at("2026-12-19T01:00:01Z")
+    expect(await ask(await sign())).toContain("503 server_error")
   })
 
   it.each<[string, () => Promise<Response> | Response]>([
