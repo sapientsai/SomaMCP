@@ -36,6 +36,8 @@ export type OAuthError =
   | { readonly _tag: "ProviderUnavailable"; readonly reason: string }
   /** On a refresh, `acceptSignIn` now refuses the account. The session ends; the client must sign in again. */
   | { readonly _tag: "SignInRefused"; readonly reason: string }
+  /** A refresh with this token hasn't finished. Never invalid_grant: its answer is on the way, or the token comes back. */
+  | { readonly _tag: "RefreshInFlight" }
   /** `acceptSignIn` itself failed, which says nothing about the account. Nothing is issued; a refresh can be retried. */
   | { readonly _tag: "SignInUnchecked" }
   /** `afterSignIn` failed, so the sign-in ended with no code; or the server's signing key doesn't work. */
@@ -58,6 +60,7 @@ export const OAuthError = {
   }),
   providerUnavailable: (reason: string): OAuthError => ({ _tag: "ProviderUnavailable", reason }),
   redirectUriNotAllowed: (uri: string): OAuthError => ({ _tag: "RedirectUriNotAllowed", uri }),
+  refreshInFlight: (): OAuthError => ({ _tag: "RefreshInFlight" }),
   signInRefused: (reason: string): OAuthError => ({ _tag: "SignInRefused", reason }),
   signInUnchecked: (): OAuthError => ({ _tag: "SignInUnchecked" }),
   stepFailed: (): OAuthError => ({ _tag: "StepFailed" }),
@@ -119,6 +122,8 @@ export const toWireError = (error: OAuthError): WireError => {
     // Never invalid_grant: the session is kept, and a client that drops its token would lose it.
     case "SignInUnchecked":
       return wire("server_error", "The server could not check this account. Try again.", 503)
+    case "RefreshInFlight":
+      return wire("server_error", "A refresh with this token is still running. Try again in a moment.", 503)
     case "StepFailed":
       return wire("server_error", "The server could not finish this sign-in. Try again.", 503)
   }

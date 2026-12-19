@@ -113,6 +113,12 @@ export type GrantSettings = {
 /** Claude waits 10 seconds for an answer, so the whole exchange, `accessTokenClaims` included, gets less. */
 const EXCHANGE_MS = 8_000
 
+/**
+ * In seconds: how long a refresh that never ended, as in a killed process, still reads as running. Longer than
+ * two requests to the provider take, at 10 seconds each, with the caller's checks.
+ */
+const IN_FLIGHT = 60
+
 /** How long a refused widening is not asked again: a day, so consent given later still lands. */
 const DECLINED_WIDENING_TTL = 86_400
 
@@ -401,15 +407,45 @@ export const createGrants = (
     (await records.codes.redeem(code)).foldAsync<Either<OAuthError, TokenResponse>>(
       () => Left(invalidCode()),
       async (claimed) => {
-        // Written back whatever happens next, so a second attempt is told the code was used.
-        await records.codes.spend(code, claimed._tag === "Active" ? claimed.code.expiresAt : claimed.expiresAt)
-        if (claimed._tag === "Spent") return Left(usedCode())
-        return audienceOf(claimed.code, request).foldAsync<Either<OAuthError, TokenResponse>>(
-          (problem) => Left(problem),
-          async (audience) =>
-            Right(await issueFor(claimed.code, audience, claims, provedBy(claimed.code.clientId, request))),
+        if (claimed._tag === "Spent") {
+          await records.codes.respend(code, claimed.expiresAt)
+          return Left(usedCode())
+        }
+        // A store that fails before the client has its tokens must not cost it the sign-in.
+        return orUndo(
+          () => spendCode(claimed.code, request, claims),
+          () => records.codes.save(claimed.code),
+          "an authorization code",
         )
       },
+    )
+
+  const spendCode = async (
+    issued: AuthorizationCode,
+    request: TokenRequest,
+    claims: GrantedClaims,
+  ): Promise<Either<OAuthError, TokenResponse>> => {
+    // Written back whatever is answered next, so a second attempt is told the code was used.
+    await records.codes.spend(issued.code, issued.expiresAt)
+    // The last check, as on a refresh: a gateway that takes these tokens never asks this server again.
+    if (await isRevoked(issued.upstreamTokens)) return Left(Errors.signInRefused(REVOKED))
+    return audienceOf(issued, request).foldAsync<Either<OAuthError, TokenResponse>>(
+      (problem) => Left(problem),
+      async (audience) => Right(await issueFor(issued, audience, claims, provedBy(issued.clientId, request))),
+    )
+  }
+
+  /** What `work` answers. When it rejects, `undo` puts back what it had used up, and the rejection goes on. */
+  const orUndo = async <R>(work: () => Promise<R>, undo: () => Promise<void>, what: string): Promise<R> =>
+    (await Try.fromPromise(work())).foldAsync(
+      async (error) => {
+        ;(await Try.fromPromise(undo())).fold(
+          (failed) => logger.error(`[somamcp/oauth] could not put back ${what} after a failure:`, failed),
+          () => undefined,
+        )
+        return Promise.reject(error)
+      },
+      (answer) => Promise.resolve(answer),
     )
 
   const issueFor = async (
@@ -570,39 +606,54 @@ export const createGrants = (
             .orUndefined(),
           scope: fresh.scope.length > 0 ? fresh.scope : current.scope,
         }
-        return (await refusal(holder, tokens)).foldAsync<Either<OAuthError, TokenResponse>>(
-          async (failed) => {
-            await keepRotated(grant.upstreamTokenKey, current, tokens)
-            return Left(failed)
-          },
-          (refused) =>
-            refused.foldAsync<Either<OAuthError, TokenResponse>>(
-              async () =>
-                (await claimsFor({ clientId: grant.clientId, resource: holder.audience, tokens })).foldAsync<
-                  Either<OAuthError, TokenResponse>
-                >(
-                  async (failed) => {
-                    await keepRotated(grant.upstreamTokenKey, current, tokens)
-                    return Left(failed)
-                  },
-                  async (outcome) => {
-                    if (outcome._tag === "Refused") return Left(Errors.signInRefused(outcome.reason))
-                    // Ends the session: no later refresh of it could name the user either.
-                    if (outcome._tag === "NoSubject") return Left(Errors.signInRefused(NO_SUBJECT))
-                    // Again, on the tokens this refresh started from: a revocation while the provider, or
-                    // one of the caller's checks, answered must not be outrun by the newer issue time of
-                    // what the provider answered with.
-                    if (await isRevoked(current)) return Left(Errors.signInRefused(REVOKED))
-                    await keepUpstream(grant.upstreamTokenKey, tokens)
-                    // Only once the widened tokens are kept: a refresh refused or failed above widened nothing.
-                    if (wide) logWidened(grant.scope, tokens.scope)
-                    return Right(await issuePair(holder, tokens, grant.upstreamTokenKey, outcome))
-                  },
-                ),
-              (reason) => Left(Errors.signInRefused(reason)),
-            ),
+        // The provider may have retired the old refresh token, so a failure from here on keeps the new one.
+        return orUndo(
+          () => issueRefreshed(grant, holder, current, { tokens, wide }),
+          () => keepRotated(grant.upstreamTokenKey, current, tokens),
+          "the provider's new refresh token",
         )
       },
+    )
+  }
+
+  /** After the provider answered: the caller's checks, and then the tokens. */
+  const issueRefreshed = async (
+    grant: TokenGrant,
+    holder: Holder,
+    current: UpstreamTokens,
+    { tokens, wide }: Refreshed,
+  ): Promise<Either<OAuthError, TokenResponse>> => {
+    return (await refusal(holder, tokens)).foldAsync<Either<OAuthError, TokenResponse>>(
+      async (failed) => {
+        await keepRotated(grant.upstreamTokenKey, current, tokens)
+        return Left(failed)
+      },
+      (refused) =>
+        refused.foldAsync<Either<OAuthError, TokenResponse>>(
+          async () =>
+            (await claimsFor({ clientId: grant.clientId, resource: holder.audience, tokens })).foldAsync<
+              Either<OAuthError, TokenResponse>
+            >(
+              async (failed) => {
+                await keepRotated(grant.upstreamTokenKey, current, tokens)
+                return Left(failed)
+              },
+              async (outcome) => {
+                if (outcome._tag === "Refused") return Left(Errors.signInRefused(outcome.reason))
+                // Ends the session: no later refresh of it could name the user either.
+                if (outcome._tag === "NoSubject") return Left(Errors.signInRefused(NO_SUBJECT))
+                // Again, on the tokens this refresh started from: a revocation while the provider, or
+                // one of the caller's checks, answered must not be outrun by the newer issue time of
+                // what the provider answered with.
+                if (await isRevoked(current)) return Left(Errors.signInRefused(REVOKED))
+                await keepUpstream(grant.upstreamTokenKey, tokens)
+                // Only once the widened tokens are kept: a refresh refused or failed above widened nothing.
+                if (wide) logWidened(grant.scope, tokens.scope)
+                return Right(await issuePair(holder, tokens, grant.upstreamTokenKey, outcome))
+              },
+            ),
+          (reason) => Left(Errors.signInRefused(reason)),
+        ),
     )
   }
 
@@ -695,45 +746,97 @@ export const createGrants = (
 
   const refreshFor = (aud: string, jti: string, request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> =>
     resources.forGrant(aud, request.resource ?? []).foldAsync<Either<OAuthError, TokenResponse>>(
-      (problem) => refuseTarget(jti, problem),
+      (problem) => refuseTarget(jti, problem, request),
       (audience) => claimRefresh(jti, audience, request),
     )
 
   const usedRefresh = (): OAuthError => Errors.invalidGrant("The refresh token was already used or has expired.")
 
-  /** A live refresh token is told its resource is wrong; a used one, that it was used, whatever it names. */
-  const refuseTarget = async (jti: string, problem: OAuthError): Promise<Either<OAuthError, TokenResponse>> =>
-    (await records.grants.find(jti)).fold(
-      () => Left(usedRefresh()),
-      () => Left(problem),
+  /** Why a refresh token that isn't there can't be used: a refresh with it is still running, or it is spent. */
+  const missing = async (jti: string, request: TokenRequest): Promise<OAuthError> =>
+    (await records.refreshing.find(jti))
+      .filter(({ clientId, state }) => state === "running" && isFrom(clientId, request))
+      .fold(
+        () => usedRefresh(),
+        () => Errors.refreshInFlight(),
+      )
+
+  /** A request may leave its client out. */
+  const isFrom = (clientId: string, request: TokenRequest): boolean =>
+    request.clientId === "" || request.clientId === clientId
+
+  /** A live refresh token is told its resource is wrong; any other, why it can't be used, whatever it names. */
+  const refuseTarget = async (
+    jti: string,
+    problem: OAuthError,
+    request: TokenRequest,
+  ): Promise<Either<OAuthError, TokenResponse>> =>
+    (await records.grants.find(jti)).foldAsync<Either<OAuthError, TokenResponse>>(
+      async () => Left(await missing(jti, request)),
+      () => Promise.resolve(Left(problem)),
     )
 
+  /**
+   * Of several requests with one refresh token, the store's `take` picks one. It is noted as in use before it is
+   * taken, so a request that finds it gone can tell a refresh still running from one that is done.
+   */
   const claimRefresh = async (
     jti: string,
     audience: string,
     request: TokenRequest,
   ): Promise<Either<OAuthError, TokenResponse>> =>
-    (await records.grants.take(jti)).foldAsync<Either<OAuthError, TokenResponse>>(
+    (await records.grants.find(jti)).foldAsync<Either<OAuthError, TokenResponse>>(
       () => answerAgain(jti, request),
-      (grant) => refreshGrant(grant, audience, request),
+      async (live) => {
+        if (!isFrom(live.clientId, request))
+          return Left(Errors.invalidGrant("The refresh token was issued to another client."))
+        const noted = await proposeRunning(live)
+        return (await records.grants.take(jti)).foldAsync<Either<OAuthError, TokenResponse>>(
+          () => answerAgain(jti, request),
+          async (grant) => {
+            // Left by an earlier refresh that failed, the note could lapse before this one is done.
+            if (!noted) await noteRunning(grant)
+            return refreshGrant(grant, audience, request)
+          },
+        )
+      },
     )
+
+  /** No note fails a refresh: at worst a request sent again meanwhile is told the wrong one of the two. */
+  const unnoted = (error: unknown): void =>
+    logger.error("[somamcp/oauth] could not note how a refresh stands, for a request sent again:", error)
+
+  const proposeRunning = ({ clientId, jti }: TokenGrant): Promise<boolean> =>
+    records.refreshing.propose(jti, clientId, IN_FLIGHT).catch((error: unknown) => {
+      unnoted(error)
+      return false
+    })
+
+  const noteRunning = ({ clientId, jti }: TokenGrant): Promise<void> =>
+    records.refreshing.start(jti, clientId, IN_FLIGHT).catch(unnoted)
+
+  /**
+   * For a refresh token that is spent, once any answer is kept. Not for one that was put back: a request that
+   * found it gone may be about to ask why.
+   */
+  const noteDone = ({ clientId, jti }: TokenGrant): Promise<void> =>
+    records.refreshing.end(jti, clientId, IN_FLIGHT).catch(unnoted)
 
   /**
    * A used refresh token sent again within the window: the same answer, to the same client, while
    * its access token still resolves, so a revocation since then is not undone. A refresh still in
-   * flight has no answer yet, so a repeat during it is refused and the provider is asked once.
+   * flight has no answer yet, so a repeat during it is told to try again, and the provider is asked once.
    * `refresh` has checked the `resource` by now, against the used token's own `aud`.
    */
   const answerAgain = async (jti: string, request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
-    const used = (): Either<OAuthError, TokenResponse> => Left(usedRefresh())
-    const answer = (await records.refreshed.find(jti)).filter(
-      (a) => request.clientId === "" || request.clientId === a.clientId,
-    )
-    return answer.foldAsync(
-      () => used(),
+    // Before the answer: a refresh that ends in between has kept its answer by then.
+    const why = await missing(jti, request)
+    const answer = (await records.refreshed.find(jti)).filter((a) => isFrom(a.clientId, request))
+    return answer.foldAsync<Either<OAuthError, TokenResponse>>(
+      () => Left(why),
       async (a) =>
         (await tokensBehind(a.response.access_token, resources.known)).fold(
-          () => used(),
+          () => Left<OAuthError, TokenResponse>(usedRefresh()),
           () => Right<OAuthError, TokenResponse>(a.response),
         ),
     )
@@ -757,10 +860,6 @@ export const createGrants = (
       restore(grant).catch((error: unknown) => {
         logger.error("[somamcp/oauth] could not put back a refresh token after a failed refresh:", error)
       })
-    if (request.clientId !== "" && request.clientId !== grant.clientId) {
-      await putBack()
-      return Left(Errors.invalidGrant("The refresh token was issued to another client."))
-    }
     const requested = Option(request.scope)
       .map(splitScope)
       .filter((scope) => scope.length > 0)
@@ -785,9 +884,12 @@ export const createGrants = (
       (error) => putBack().then(() => Promise.reject(error)),
       async (result) => {
         await result.fold(
-          (error) => (retryable(error) ? putBack() : Promise.resolve()),
+          (error) => (retryable(error) ? putBack() : noteDone(grant)),
           (response) =>
-            Promise.all([keepAnswer(grant.jti, grant.clientId, response), keepClient(grant.clientId)]).then(() => {}),
+            Promise.all([
+              keepAnswer(grant.jti, grant.clientId, response).then(() => noteDone(grant)),
+              keepClient(grant.clientId),
+            ]).then(() => {}),
         )
         return result
       },

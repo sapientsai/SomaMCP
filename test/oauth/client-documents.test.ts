@@ -513,7 +513,7 @@ describe("how long a document is kept", () => {
       for (const clientId of ids)
         await clientDocuments.save(
           { authMethods: ["none"], clientId, grantTypes: [], redirectUris: [`${clientId}/cb`] },
-          { fresh: 60, keep: 60 },
+          { askedAt: new Date(), fresh: 60, keep: 60 },
         )
       const found = await Promise.all(ids.map((id) => clientDocuments.find(id)))
       expect(found.map((kept) => kept.orThrow().document.clientId)).toEqual(ids)
@@ -674,5 +674,43 @@ describe("a document client FastMCP stored", () => {
     expect(wire(await begin(setup({ clientIdDocuments: { allow: ["other.example"] }, store }).server, ID)).code).toBe(
       "invalid_client",
     )
+  })
+})
+
+describe("two fetches of one document at the same moment", () => {
+  const overlapping = async (slow: () => Response, fast: () => Response) => {
+    vi.useFakeTimers({ now: new Date("2026-12-19T00:00:00Z"), toFake: ["Date"] })
+    const { pages, server, store } = setup()
+    const asked = Promise.withResolvers<void>()
+    const answer = Promise.withResolvers<Response>()
+    pages.set(ID, () => {
+      asked.resolve()
+      return answer.promise
+    })
+    const first = begin(server, ID)
+    await asked.promise
+    vi.setSystemTime(Date.now() + 100)
+    pages.set(ID, fast)
+    await begin(server, ID)
+    vi.setSystemTime(Date.now() + 100)
+    answer.resolve(slow())
+    await first
+    return (await createRecords(store).clientDocuments.find(ID)).map((kept) => kept.document.clientName).orUndefined()
+  }
+
+  it.each<[string, () => Response]>([
+    ["an older document", () => json({ ...CLAUDE, client_name: "Old" })],
+    ["a 404", () => json({}, 404)],
+  ])("keep what the later one brought when the earlier one ends last, with %s", async (_name, slow) => {
+    expect(await overlapping(slow, () => json({ ...CLAUDE, client_name: "New" }))).toBe("New")
+  })
+
+  it("keep nothing when the later one was told that the document is gone", async () => {
+    expect(
+      await overlapping(
+        () => json(CLAUDE),
+        () => json({}, 404),
+      ),
+    ).toBeUndefined()
   })
 })

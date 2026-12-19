@@ -7,7 +7,7 @@
 // are, the error goes back to the client on its redirect URI (RFC 6749 §4.1.2.1), so the
 // app can tell the user what happened.
 import type { Either } from "functype"
-import { Left, Option, Right } from "functype"
+import { Left, Option, Right, Try } from "functype"
 
 import type { SignInCheck } from "./acceptance.js"
 import { idTokenClaims } from "./claims.js"
@@ -387,11 +387,25 @@ export const createAuthorization = (
       async () =>
         (await records.paused.take(id)).foldAsync<Either<OAuthError, BrowserStep>>(
           () => Left(Errors.invalidRequest("This sign-in was already completed.")),
-          async (signIn) =>
-            (await notReturnable(signIn.request)).foldAsync<Either<OAuthError, BrowserStep>>(
-              async () => Right(await finish(signIn)),
-              (problem) => Left(problem),
-            ),
+          async (signIn) => {
+            const ended = await Try.fromPromise(
+              notReturnable(signIn.request).then((problem) =>
+                problem.foldAsync<Either<OAuthError, BrowserStep>>(
+                  async () => Right(await finish(signIn)),
+                  (reason) => Left(reason),
+                ),
+              ),
+            )
+            // Put back when the store fails, so the user can load the page again. A second failure says no more.
+            return ended.foldAsync(
+              (error) =>
+                records.paused
+                  .save(signIn)
+                  .catch(() => {})
+                  .then(() => Promise.reject(error)),
+              (step) => Promise.resolve(step),
+            )
+          },
         ),
     )
   }

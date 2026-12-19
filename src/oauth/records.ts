@@ -7,7 +7,7 @@
 // prefix here and they fail. `widen-declined:`, `revoked:`, `refreshed:`, `paused:`,
 // `client-document:`, `remote:` and `used-assertion:` are somamcp's own; FastMCP never wrote any of them.
 
-import { Option } from "functype"
+import { Option, Try } from "functype"
 import { z } from "zod"
 
 import { sha256, toHex } from "../utils/bytes.js"
@@ -16,11 +16,13 @@ import type { TokenStore } from "./stores/types.js"
 const KEY = {
   client: "client:",
   clientDocument: "client-document:",
+  clientDocumentGone: "client-document-gone:",
   code: "code:",
   grant: "mapping:",
   paused: "paused:",
   pending: "transaction:",
   refreshed: "refreshed:",
+  refreshing: "refreshing:",
   remote: "remote:",
   remoteFailed: "remote-failed:",
   remoteGone: "remote-gone:",
@@ -65,6 +67,8 @@ const clientSchema = z.object({
  * unset, and fetched anew once it is set.
  */
 const clientDocumentSchema = z.object({
+  /** When the fetch that gave it began. 2.20.0 didn't say. */
+  askedAt: date.optional(),
   document: z.object({
     authMethods: z.array(z.string()),
     clientId: z.string(),
@@ -81,8 +85,8 @@ const clientDocumentSchema = z.object({
   keepUntil: date,
 })
 
-/** A moment noted about a URL (remoteCache.ts). Apart from its answer, so a failure never writes over one. */
-const remoteMomentSchema = z.object({ at: date, url: z.string() })
+/** A moment noted about a URL, apart from what it answered, so a failure never writes over that. */
+const momentSchema = z.object({ at: date, url: z.string() })
 
 /** What a URL last answered (remoteCache.ts). 2.20.0 also saved one with no `body`, for a try that failed. */
 const remoteSchema = z.object({
@@ -158,6 +162,10 @@ const refreshedSchema = z.object({
   }),
 })
 
+const refreshingSchema = z.object({ clientId: z.string(), state: z.enum(["running", "done"]) })
+
+type RefreshState = z.infer<typeof refreshingSchema>
+
 export type RefreshAnswer = z.infer<typeof refreshedSchema>
 
 /** Ties one of the server's JWTs, by its `jti`, to the upstream tokens it stands for. */
@@ -172,6 +180,7 @@ const grantSchema = z.object({
 
 export type ClientDocument = z.infer<typeof clientDocumentSchema>["document"]
 export type RemoteRecord = {
+  /** When the fetch that gave it began. */
   readonly askedAt: Date
   readonly body?: unknown
   readonly freshUntil: Date
@@ -196,6 +205,13 @@ const decode = <S extends z.ZodType>(schema: S, value: unknown): Option<z.infer<
 
 const lapsed = (at: Date): boolean => at.getTime() < Date.now()
 
+/**
+ * Whether what is kept came from a fetch that began after `askedAt`, so what that one brought mustn't replace it.
+ * Only while it is fresh: an instance whose clock runs ahead mustn't hold off the others' answers for longer.
+ */
+const isNewer = (kept: { askedAt?: Date; freshUntil: Date }, askedAt: Date): boolean =>
+  Option(kept.askedAt).exists((at) => at > askedAt) && !lapsed(kept.freshUntil)
+
 /** Whole seconds until `at`, and at least one, for a store's `ttl`. */
 export const secondsUntil = (at: Date): number => Math.max(Math.ceil((at.getTime() - Date.now()) / 1000), 1)
 
@@ -208,6 +224,19 @@ export const createRecords = (store: TokenStore) => {
     const value = await store.get(key)
     await store.delete(key)
     return value
+  }
+
+  /**
+   * Saves `value` unless the key is taken, and says whether it did. Atomically when the store can: the disk store's
+   * `add` rejects on a disk with no hard links. Never for `usedAssertions`, which must refuse without an atomic one.
+   */
+  const saveIfAbsent = async (key: string, value: unknown, ttl: number): Promise<boolean> => {
+    const added = await Try.fromPromise(Promise.resolve().then(() => store.add?.(key, value, ttl)))
+    const answer = added.toOption().flatMap((done) => Option(done))
+    if (answer.isSome()) return answer.contains(true)
+    if (Option(await store.get(key)).isSome()) return false
+    await store.save(key, value, ttl)
+    return true
   }
 
   // No cache in front: a client lasts as long as the store keeps it, and every instance sees the same.
@@ -230,6 +259,26 @@ export const createRecords = (store: TokenStore) => {
   }
 
   // Hashed, because the disk store maps every unusual character to `_`: two URLs could share a file.
+  const remoteKey = async (url: string, prefix: string = KEY.remote): Promise<string> =>
+    `${prefix}${toHex(await sha256(url))}`
+
+  const moments = (prefix: string) => ({
+    find: async (url: string): Promise<Option<Date>> =>
+      decode(momentSchema, await store.get(await remoteKey(url, prefix)))
+        .filter((record) => record.url === url)
+        .map((record) => record.at),
+    save: async (url: string, at: Date, seconds: number): Promise<void> =>
+      store.save(await remoteKey(url, prefix), { at, url }, seconds),
+  })
+
+  const documentGone = moments(KEY.clientDocumentGone)
+  const remoteGone = moments(KEY.remoteGone)
+
+  /** Whether a fetch that began after `askedAt` was told that what `url` answers no longer holds. */
+  const isWithdrawn = async (gone: ReturnType<typeof moments>, url: string, askedAt: Date): Promise<boolean> =>
+    (await gone.find(url)).exists((at) => at > askedAt)
+
+  // Hashed, for the same reason as remoteKey.
   const documentKey = async (clientId: string): Promise<string> =>
     `${KEY.clientDocument}${toHex(await sha256(clientId))}`
 
@@ -238,8 +287,18 @@ export const createRecords = (store: TokenStore) => {
       (kept) => kept.document.clientId === clientId && !lapsed(kept.keepUntil),
     )
 
+  const hasNewerDocument = async (clientId: string, askedAt: Date): Promise<boolean> =>
+    (await findDocument(clientId)).exists((kept) => isNewer(kept, askedAt))
+
   const clientDocuments = {
-    delete: async (clientId: string): Promise<void> => store.delete(await documentKey(clientId)),
+    /**
+     * Forgets the document, unless it came from a fetch that began after `askedAt`. Remembered for `seconds`, so
+     * that a fetch that began before can't bring it back.
+     */
+    drop: async (clientId: string, askedAt: Date, seconds: number): Promise<void> => {
+      await documentGone.save(clientId, askedAt, seconds)
+      if (!(await hasNewerDocument(clientId, askedAt))) await store.delete(await documentKey(clientId))
+    },
     find: findDocument,
     /** Puts off the next fetch by `seconds`, without keeping the document any longer. */
     postpone: async (clientId: string, seconds: number): Promise<void> =>
@@ -252,10 +311,16 @@ export const createRecords = (store: TokenStore) => {
             secondsUntil(kept.keepUntil),
           ),
       ),
-    /** Fresh for `fresh` seconds, and kept for `keep`. */
-    save: async (document: ClientDocument, { fresh, keep }: { fresh: number; keep: number }): Promise<void> => {
+    /** Fresh for `fresh` seconds, and kept for `keep`, unless one from a fetch that began after `askedAt` is there. */
+    save: async (
+      document: ClientDocument,
+      { askedAt, fresh, keep }: { askedAt: Date; fresh: number; keep: number },
+    ): Promise<void> => {
+      if (await hasNewerDocument(document.clientId, askedAt)) return
+      if (await isWithdrawn(documentGone, document.clientId, askedAt)) return
       const now = Date.now()
       const kept: KeptDocument = {
+        askedAt,
         document,
         freshUntil: new Date(now + fresh * 1000),
         keepUntil: new Date(now + keep * 1000),
@@ -264,26 +329,17 @@ export const createRecords = (store: TokenStore) => {
     },
   }
 
-  // Hashed, for the same reason as documentKey.
-  const remoteKey = async (url: string, prefix: string = KEY.remote): Promise<string> =>
-    `${prefix}${toHex(await sha256(url))}`
-
-  const remoteMoments = (prefix: string) => ({
-    find: async (url: string): Promise<Option<Date>> =>
-      decode(remoteMomentSchema, await store.get(await remoteKey(url, prefix)))
-        .filter((record) => record.url === url)
-        .map((record) => record.at),
-    save: async (url: string, at: Date, seconds: number): Promise<void> =>
-      store.save(await remoteKey(url, prefix), { at, url }, seconds),
-  })
-
   const remote = {
     find: async (url: string): Promise<Option<RemoteRecord>> =>
       decode(remoteSchema, await store.get(await remoteKey(url))).filter(
         (record) => record.url === url && !lapsed(record.keepUntil),
       ),
-    save: async (record: RemoteRecord): Promise<void> =>
-      store.save(await remoteKey(record.url), record, secondsUntil(record.keepUntil)),
+    /** Unless an answer from a fetch that began later is there. */
+    save: async (record: RemoteRecord): Promise<void> => {
+      if ((await remote.find(record.url)).exists((kept) => isNewer(kept, record.askedAt))) return
+      if (await isWithdrawn(remoteGone, record.url, record.askedAt)) return
+      await store.save(await remoteKey(record.url), record, secondsUntil(record.keepUntil))
+    },
   }
 
   type AssertionId = { jti: string; kind: "client" | "identity"; signer: string }
@@ -352,6 +408,10 @@ export const createRecords = (store: TokenStore) => {
     redeem: async (code: string): Promise<Option<Redemption>> => redemptionOf(await take(`${KEY.code}${code}`)),
     save: (code: AuthorizationCode): Promise<void> =>
       store.save(`${KEY.code}${code.code}`, code, secondsUntil(code.expiresAt)),
+    /** Puts back a marker that `redeem` took, unless the code itself is back: its redemption failed. */
+    respend: async (code: string, expiresAt: Date): Promise<void> => {
+      await saveIfAbsent(`${KEY.code}${code}`, { expiresAt, used: true }, secondsUntil(expiresAt))
+    },
     /** The tombstone carries no tokens, and lapses when the code would have. */
     spend: (code: string, expiresAt: Date): Promise<void> =>
       store.save(`${KEY.code}${code}`, { expiresAt, used: true }, secondsUntil(expiresAt)),
@@ -371,6 +431,30 @@ export const createRecords = (store: TokenStore) => {
     // async, so a store that throws instead of rejecting still reaches the caller's catch.
     save: async (jti: string, answer: RefreshAnswer, ttl: number): Promise<void> =>
       store.save(`${KEY.refreshed}${jti}`, answer, ttl),
+  }
+
+  /**
+   * How a refresh with a refresh token stands, under the token's `jti`. It says something only while the token's
+   * grant is gone: `running` then means that a refresh has it, or just put it back, and `done` that it is spent.
+   */
+  const refreshing = {
+    end: (jti: string, clientId: string, ttl: number): Promise<void> =>
+      store.save(`${KEY.refreshing}${jti}`, { clientId, state: "done" }, ttl),
+    find: async (jti: string): Promise<Option<RefreshState>> =>
+      decode(refreshingSchema, await store.get(`${KEY.refreshing}${jti}`)),
+    /** Says it is running, unless something is said already (a late request mustn't undo a `done`), and whether it did. */
+    propose: async (jti: string, clientId: string, ttl: number): Promise<boolean> => {
+      const key = `${KEY.refreshing}${jti}`
+      const running: RefreshState = { clientId, state: "running" }
+      if (await saveIfAbsent(key, running, ttl)) return true
+      // The disk store's `add` is also refused by an entry that has lapsed and isn't swept yet.
+      if ((await refreshing.find(jti)).isSome()) return false
+      await store.save(key, running, ttl)
+      return true
+    },
+    /** Says so whatever was said, and for the whole `ttl`: for the one that has the grant. */
+    start: (jti: string, clientId: string, ttl: number): Promise<void> =>
+      store.save(`${KEY.refreshing}${jti}`, { clientId, state: "running" }, ttl),
   }
 
   const upstream = {
@@ -408,11 +492,12 @@ export const createRecords = (store: TokenStore) => {
     paused,
     pending,
     refreshed,
+    refreshing,
     remote,
     /** When a fetch of a URL last failed. */
-    remoteFailed: remoteMoments(KEY.remoteFailed),
+    remoteFailed: moments(KEY.remoteFailed),
     /** When the last fetch began that said a URL's answer no longer holds. */
-    remoteGone: remoteMoments(KEY.remoteGone),
+    remoteGone,
     revocations,
     upstream,
     usedAssertions,

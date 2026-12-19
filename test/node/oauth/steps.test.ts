@@ -237,6 +237,20 @@ describe("afterSignIn", () => {
     expect(codesIn(env.saves)).toHaveLength(1)
   })
 
+  it("can be resumed again when the store failed to save the client's code", async () => {
+    const { store } = spyStore()
+    const save = vi.spyOn(store, "save")
+    const env = setup({ store })
+    const browser = openBrowser(env)
+    const { answer } = await signInAs(env, browser, "avery")
+    env.connected.add("avery")
+    const resumeUrl = `/oauth/resume?transaction_id=${to(answer).searchParams.get("state") ?? ""}`
+    save.mockRejectedValueOnce(new Error("disk full"))
+    expect((await browser.visit(resumeUrl)).status).toBe(500)
+    expect(to(await browser.visit(resumeUrl)).searchParams.has("code")).toBe(true)
+    expect((await browser.visit(resumeUrl)).status).toBe(400)
+  })
+
   it("expires with the sign-in, and pausing again doesn't extend it", async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
     const env = setup({ lifetimes: { transaction: 600 } })
