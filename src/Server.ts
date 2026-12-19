@@ -1,4 +1,4 @@
-import { Ref } from "functype"
+import { Option, Ref } from "functype"
 import type { ExecutionContext, Hono } from "hono"
 
 import { registerArtifacts } from "./artifacts/ArtifactManager.js"
@@ -199,6 +199,9 @@ export const createServerCore = <T extends SessionAuth = SessionAuth>(
         ]
       : []),
   ]
+  // With the dashboard off no artifact carries its guard, so mount it here, ahead of every page:
+  // pages under the guard's path that count on it would otherwise be open to anyone.
+  if (enableDashboard === false) Option(dashboardAccess).forEach((guard) => guard.mount(backend.getApp()))
   if (allArtifacts.length > 0) {
     registerArtifacts(
       backend.getApp(),
