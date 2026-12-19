@@ -93,6 +93,34 @@ const behavesLikeAStore = (name: string, make: () => Promise<TokenStore>, { atom
         expect(results.filter((r) => r === "only-once")).toHaveLength(1)
       })
     })
+
+    describe.runIf(atomicTake)("add", () => {
+      it("saves a value under a key that is absent, and leaves one that is there alone", async () => {
+        const store = await make()
+        expect(await store.add?.("k", { v: 1 })).toBe(true)
+        expect(await store.add?.("k", { v: 2 })).toBe(false)
+        expect(await store.get("k")).toEqual({ v: 1 })
+        await store.save("saved", 1)
+        expect(await store.add?.("saved", 2)).toBe(false)
+      })
+
+      it("says yes to exactly one of many callers racing for a key", async () => {
+        const store = await make()
+        const results = await Promise.all(Array.from({ length: 12 }, (_, i) => store.add?.("jti", i, 60)))
+        expect(results.filter((added) => added === true)).toHaveLength(1)
+        expect(await store.get("jti")).toBe(results.indexOf(true))
+      })
+
+      it("frees the key once its entry has lapsed and been swept", async () => {
+        vi.useFakeTimers({ now: 1_000_000, toFake: ["Date"] })
+        const store = await make()
+        await store.add?.("jti", 1, 1)
+        vi.setSystemTime(1_000_000 + 2_000)
+        expect(await store.get("jti")).toBeUndefined()
+        await store.cleanup()
+        expect(await store.add?.("jti", 2, 1)).toBe(true)
+      })
+    })
   })
 }
 
@@ -112,7 +140,13 @@ describe("the disk store", () => {
     // A save through one instance must be visible through another, as for two processes.
     const writer = track(createDiskStore({ directory: state.directory }))
     const reader = track(createDiskStore({ directory: state.directory }))
+    const turn = { writes: false }
     return {
+      // In turn, so a race for one key is between the two instances.
+      add: (k, v, ttl) => {
+        turn.writes = !turn.writes
+        return (turn.writes ? writer : reader).add?.(k, v, ttl) ?? Promise.resolve(false)
+      },
       cleanup: () => reader.cleanup(),
       delete: (k) => reader.delete(k),
       get: (k) => reader.get(k),

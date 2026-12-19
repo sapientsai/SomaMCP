@@ -4,8 +4,8 @@
 // stores, so a store it wrote reads here and the reverse, and a server moved off FastMCP
 // keeps every user signed in. test/node/oauth-compat.test.ts and
 // test/fixtures/fastmcp-4.22.10-oauth/xcheck.mjs hold it in place: change a field name or a
-// prefix here and they fail. `widen-declined:`, `revoked:`, `refreshed:`, `paused:` and
-// `client-document:` are somamcp's own; FastMCP never wrote any of them.
+// prefix here and they fail. `widen-declined:`, `revoked:`, `refreshed:`, `paused:`,
+// `client-document:`, `remote:` and `used-assertion:` are somamcp's own; FastMCP never wrote any of them.
 
 import { Option } from "functype"
 import { z } from "zod"
@@ -21,8 +21,10 @@ const KEY = {
   paused: "paused:",
   pending: "transaction:",
   refreshed: "refreshed:",
+  remote: "remote:",
   revoked: "revoked:",
   upstream: "upstream:",
+  usedAssertion: "used-assertion:",
   widenDeclined: "widen-declined:",
 } as const
 
@@ -75,6 +77,15 @@ const clientDocumentSchema = z.object({
   freshUntil: date,
   /** When to stop falling back on it. */
   keepUntil: date,
+})
+
+/** What a URL last answered (remoteCache.ts). Without a `body`, the last try failed. */
+const remoteSchema = z.object({
+  askedAt: date,
+  body: z.unknown().optional(),
+  freshUntil: date,
+  keepUntil: date,
+  url: z.string(),
 })
 
 const upstreamTokensSchema = z.object({
@@ -155,6 +166,13 @@ const grantSchema = z.object({
 })
 
 export type ClientDocument = z.infer<typeof clientDocumentSchema>["document"]
+export type RemoteRecord = {
+  readonly askedAt: Date
+  readonly body?: unknown
+  readonly freshUntil: Date
+  readonly keepUntil: Date
+  readonly url: string
+}
 type KeptDocument = z.infer<typeof clientDocumentSchema>
 export type RegisteredClient = z.infer<typeof clientSchema>
 export type UpstreamTokens = z.infer<typeof upstreamTokensSchema>
@@ -238,6 +256,35 @@ export const createRecords = (store: TokenStore) => {
         keepUntil: new Date(now + keep * 1000),
       }
       return store.save(await documentKey(document.clientId), kept, keep)
+    },
+  }
+
+  // Hashed, for the same reason as documentKey.
+  const remoteKey = async (url: string): Promise<string> => `${KEY.remote}${toHex(await sha256(url))}`
+
+  const remote = {
+    find: async (url: string): Promise<Option<RemoteRecord>> =>
+      decode(remoteSchema, await store.get(await remoteKey(url))).filter(
+        (record) => record.url === url && !lapsed(record.keepUntil),
+      ),
+    save: async (record: RemoteRecord): Promise<void> =>
+      store.save(await remoteKey(record.url), record, secondsUntil(record.keepUntil)),
+  }
+
+  const usedAssertions = {
+    /**
+     * Records an assertion as used until `until`, and says whether it is the first use. `kind` and `signer`
+     * keep one signer from using up another's `jti`. Rejects when the store can't say.
+     */
+    claim: async (
+      { jti, kind, signer }: { jti: string; kind: "client"; signer: string },
+      until: Date,
+    ): Promise<boolean> => {
+      const key = `${KEY.usedAssertion}${toHex(await sha256(JSON.stringify([kind, signer, jti])))}`
+      return Option(store.add).foldAsync(
+        () => Promise.reject(new Error("the store has no add")),
+        async () => (await store.add?.(key, true, secondsUntil(until))) === true,
+      )
     },
   }
 
@@ -342,7 +389,9 @@ export const createRecords = (store: TokenStore) => {
     paused,
     pending,
     refreshed,
+    remote,
     revocations,
     upstream,
+    usedAssertions,
   }
 }

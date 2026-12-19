@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { accessSync, constants, mkdirSync } from "node:fs"
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
+import { link, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 import { List, Option, Try } from "functype"
@@ -24,6 +24,8 @@ const errorCode = (error: unknown): Option<unknown> =>
   typeof error === "object" && error !== null && "code" in error ? Option(error.code) : Option.none()
 
 const isNotFound = (error: unknown): boolean => errorCode(error).exists((code) => code === "ENOENT")
+
+const isTaken = (error: unknown): boolean => errorCode(error).exists((code) => code === "EEXIST")
 
 const parseFileEntry = (text: string): Option<FileEntry> =>
   Try(() => JSON.parse(text) as unknown)
@@ -49,7 +51,9 @@ const isCurrent = (entry: FileEntry): boolean => entry.expiresAt >= Date.now()
  * can't be written. Files are created owner-only (0600). A save writes a
  * temporary file and renames it into place, so a reader sees the old value or the new one,
  * never a partial file. `take` first moves the file to a private name; the rename either
- * happens or fails, so of several processes reading the same key, one gets the value.
+ * happens or fails, so of several processes reading the same key, one gets the value. `add` hard-links
+ * a finished file into place, which fails when the name is taken. A few network file systems have no
+ * hard links; there `add` rejects.
  */
 export const createDiskStore = (options: DiskStoreOptions): TokenStore => {
   const { directory } = options
@@ -111,16 +115,29 @@ export const createDiskStore = (options: DiskStoreOptions): TokenStore => {
       .orUndefined()
   }
 
+  const stage = (staging: string, value: unknown, ttl?: number): Promise<void> => {
+    const entry: FileEntry = { expiresAt: expiresAtFor(ttl), value }
+    return writeFile(staging, JSON.stringify(entry, null, 2), { encoding: "utf-8", mode: 0o600 })
+  }
+
+  const add = async (key: string, value: unknown, ttl?: number): Promise<boolean> => {
+    await ensureDirectory()
+    const file = fileFor(key)
+    const staging = `${file}.${randomUUID()}.tmp`
+    const linked = await Try.fromPromise(stage(staging, value, ttl).then(() => link(staging, file)))
+    await rm(staging, { force: true })
+    // An expired file still takes the name until the sweep: removing it here could remove a newer one.
+    return linked.fold(
+      (error) => (isTaken(error) ? Promise.resolve(false) : Promise.reject(error)),
+      () => Promise.resolve(true),
+    )
+  }
+
   const save = async (key: string, value: unknown, ttl?: number): Promise<void> => {
     await ensureDirectory()
     const file = fileFor(key)
     const staging = `${file}.${randomUUID()}.tmp`
-    const entry: FileEntry = { expiresAt: expiresAtFor(ttl), value }
-    const written = await Try.fromPromise(
-      writeFile(staging, JSON.stringify(entry, null, 2), { encoding: "utf-8", mode: 0o600 }).then(() =>
-        rename(staging, file),
-      ),
-    )
+    const written = await Try.fromPromise(stage(staging, value, ttl).then(() => rename(staging, file)))
     await written.fold(
       async (error) => {
         await rm(staging, { force: true })
@@ -176,6 +193,7 @@ export const createDiskStore = (options: DiskStoreOptions): TokenStore => {
   const stop = background(options.cleanupIntervalMs ?? CLEANUP_INTERVAL_MS, () => void cleanup())
 
   return {
+    add,
     cleanup,
     close: stop,
     // A failed delete only leaves an entry behind until it expires.

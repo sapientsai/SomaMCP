@@ -97,6 +97,10 @@ const runOp = async ({ op, key = "", value, ttl, sharded: useShards, count = 1 }
     // Every take at once from one invocation, so a non-atomic take has calls to interleave.
     case "takeMany":
       return Promise.all(Array.from({ length: count }, () => target.take(key)))
+    case "add":
+      return target.add?.(key, value, ttl)
+    case "addMany":
+      return Promise.all(Array.from({ length: count }, (_, i) => target.add?.(key, i, ttl)))
     case "rows":
       return testObject().rows()
     case "refreshDelay":

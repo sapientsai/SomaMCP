@@ -68,6 +68,19 @@ export class OAuthStoreObject extends DurableObject {
     if (expires !== null) await this.#sweepBy(expires)
   }
 
+  /** Saves `json` under `key` unless a live record is there, and says whether it did. One step, like `take`. */
+  async add(key: string, json: string, expires: Wire<number | null>): Promise<boolean> {
+    this.#sql("DELETE FROM records WHERE key = ? AND expires <= ?", key, Date.now())
+    const added = this.#sql(
+      "INSERT INTO records (key, value, expires) VALUES (?, ?, ?) ON CONFLICT (key) DO NOTHING RETURNING key",
+      key,
+      json,
+      expires,
+    )
+    if (added.length > 0 && expires !== null) await this.#sweepBy(expires)
+    return added.length > 0
+  }
+
   delete(key: string): void {
     this.#sql("DELETE FROM records WHERE key = ?", key)
   }

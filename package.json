@@ -92,6 +92,7 @@
     "functype": "^2.6.0",
     "functype-log": "^2.6.0",
     "hono": "^5.0.2",
+    "jose": "^6.3.1",
     "zod": "^4.6.7"
   },
   "prettier": "ts-builds/prettier",
@@ -112,7 +113,6 @@
     "es-module-lexer": "^3.0.5",
     "esbuild": "^0.28.2",
     "get-port-please": "^3.2.0",
-    "jose": "^6.3.1",
     "miniflare": "^5.20261208.1",
     "ts-builds": "^5.0.0",
     "tsdown": "^0.23.10"

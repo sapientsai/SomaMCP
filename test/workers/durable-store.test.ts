@@ -76,6 +76,22 @@ describe("the Durable Object store", () => {
     expect(await op({ key: "k1", op: "get" })).toBeNull()
   })
 
+  it("adds a key once when requests on both Workers ask at the same moment", async () => {
+    const batches = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        op({ count: 4, key: "jti-1", op: "addMany", ttl: 60 }, i % 2 === 0 ? "a" : "b"),
+      ),
+    )
+    expect((batches as ReadonlyArray<ReadonlyArray<boolean>>).flat().filter(Boolean)).toHaveLength(1)
+    expect(await op({ key: "jti-1", op: "add", value: "again" }, "b")).toBe(false)
+  })
+
+  it("adds over a record that has expired but not been swept", async () => {
+    await op({ key: "jti-2", op: "plantExpired" })
+    expect(await op({ key: "jti-2", op: "add", ttl: 60, value: "new" })).toBe(true)
+    expect(await op({ key: "jti-2", op: "get" })).toBe("new")
+  })
+
   it("takes a value once when one request asks many times at once", async () => {
     await op({ key: "code-1", op: "save", value: "secret" })
     const takes = (await op({ count: 24, key: "code-1", op: "takeMany" })) as ReadonlyArray<unknown>
