@@ -7,7 +7,7 @@
 // prefix here and they fail. `widen-declined:`, `revoked:`, `refreshed:`, `paused:`,
 // `client-document:`, `remote:` and `used-assertion:` are somamcp's own; FastMCP never wrote any of them.
 
-import { Option } from "functype"
+import { Option, Try } from "functype"
 import { z } from "zod"
 
 import { sha256, toHex } from "../utils/bytes.js"
@@ -226,9 +226,14 @@ export const createRecords = (store: TokenStore) => {
     return value
   }
 
-  /** Saves `value` unless the key is taken, and says whether it did. Atomically when the store can. */
+  /**
+   * Saves `value` unless the key is taken, and says whether it did. Atomically when the store can: the disk store's
+   * `add` rejects on a disk with no hard links. Never for `usedAssertions`, which must refuse without an atomic one.
+   */
   const saveIfAbsent = async (key: string, value: unknown, ttl: number): Promise<boolean> => {
-    if (store.add) return store.add(key, value, ttl)
+    const added = await Try.fromPromise(Promise.resolve().then(() => store.add?.(key, value, ttl)))
+    const answer = added.toOption().flatMap((done) => Option(done))
+    if (answer.isSome()) return answer.contains(true)
     if (Option(await store.get(key)).isSome()) return false
     await store.save(key, value, ttl)
     return true

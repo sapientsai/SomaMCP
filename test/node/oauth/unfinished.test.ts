@@ -227,10 +227,38 @@ describe("a refresh token sent again while its refresh is running", () => {
     },
   )
 
-  it("is refreshed all the same when neither note can be saved", async () => {
+  it.each<[string, TokenStore["add"]]>([
+    ["has no add", undefined],
+    // As the disk store's does on a disk with no hard links.
+    ["has an add that rejects", () => Promise.reject(new Error("EPERM"))],
+    [
+      "has an add that throws",
+      () => {
+        throw new Error("EPERM")
+      },
+    ],
+  ])("works the same when the store %s", async (_name, add) => {
+    const store = { ...createMemoryStore(), add }
+    const { answer, first, refresh, refresh_token } = await running({ store })
+    expect(wire(await refresh(refresh_token))).toMatchObject({ code: "server_error", status: 503 })
+    answer.resolve(json(upstreamTokens(2)))
+    expect(right(await first)).toEqual(right(await refresh(refresh_token)))
+    const { client_id, redeem, server } = await setup({ store })
+    const signedIn = await signIn(server, client_id)
+    const both = await Promise.all([redeem(signedIn), redeem(signedIn)])
+    expect(both.filter((answered) => answered.isRight())).toHaveLength(1)
+    expect((await redeem(signedIn)).isLeft()).toBe(true)
+  })
+
+  it("is refreshed all the same when no note can be saved", async () => {
     const { client_id, refresh, server, store } = await setup()
     const { refresh_token } = await issueTokens(server, client_id)
-    const save = store.save
+    const { add, save } = store
+    vi.spyOn(store, "add").mockImplementation((key, value, ttl) =>
+      key.startsWith("refreshing:")
+        ? Promise.reject(new Error("disk full"))
+        : (add?.(key, value, ttl) ?? Promise.resolve(false)),
+    )
     vi.spyOn(store, "save").mockImplementation((key, value, ttl) =>
       key.startsWith("refreshing:") ? Promise.reject(new Error("disk full")) : save(key, value, ttl),
     )

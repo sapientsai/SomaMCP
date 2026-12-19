@@ -790,7 +790,7 @@ export const createGrants = (
       async (live) => {
         if (!isFrom(live.clientId, request))
           return Left(Errors.invalidGrant("The refresh token was issued to another client."))
-        const noted = await records.refreshing.propose(jti, live.clientId, IN_FLIGHT)
+        const noted = await proposeRunning(live)
         return (await records.grants.take(jti)).foldAsync<Either<OAuthError, TokenResponse>>(
           () => answerAgain(jti, request),
           async (grant) => {
@@ -802,9 +802,15 @@ export const createGrants = (
       },
     )
 
-  /** Neither note fails a refresh: at worst a request sent again meanwhile is told the wrong one of the two. */
+  /** No note fails a refresh: at worst a request sent again meanwhile is told the wrong one of the two. */
   const unnoted = (error: unknown): void =>
     logger.error("[somamcp/oauth] could not note how a refresh stands, for a request sent again:", error)
+
+  const proposeRunning = ({ clientId, jti }: TokenGrant): Promise<boolean> =>
+    records.refreshing.propose(jti, clientId, IN_FLIGHT).catch((error: unknown) => {
+      unnoted(error)
+      return false
+    })
 
   const noteRunning = ({ clientId, jti }: TokenGrant): Promise<void> =>
     records.refreshing.start(jti, clientId, IN_FLIGHT).catch(unnoted)
