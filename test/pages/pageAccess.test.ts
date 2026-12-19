@@ -520,9 +520,73 @@ describe("a hand-written page guard", () => {
     expect(await mine.json()).toEqual({ email: "a@example.com" })
   })
 
-  it("guards a route that names it when the dashboard is off, where dashboardAccess is ignored", async () => {
-    const server = createServer({ dashboardAccess: guard, enableDashboard: false, name: "s", version: "1.0.0" })
-    server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/dashboard/mine", protected: guard })
-    expect((await server.fetch(new Request(`${ORIGIN}/dashboard/mine`))).status).toBe(403)
+  it("guards its path with the dashboard off, whether or not a page names it", async () => {
+    const server = createServer({
+      artifacts: [{ content: "x", contentType: "text/plain", path: "/dashboard/artifact", type: "static" }],
+      dashboardAccess: guard,
+      enableDashboard: false,
+      name: "s",
+      version: "1.0.0",
+    })
+    server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/dashboard/mine" })
+    server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/dashboard/named", protected: guard })
+    const status = async (path: string, headers: Record<string, string> = {}) =>
+      (await server.fetch(new Request(`${ORIGIN}${path}`, { headers }))).status
+    for (const path of ["/dashboard/artifact", "/dashboard/mine", "/dashboard/named"]) {
+      expect(await status(path)).toBe(403)
+      expect(await status(path, { "x-proxy-token": "good" })).toBe(200)
+    }
+    expect(await status("/dashboard", { "x-proxy-token": "good" })).toBe(404)
+    expect(await status("/health")).toBe(200)
+  })
+})
+
+describe("dashboardAccess with the built-in dashboard off", () => {
+  const pages = (path: `/${string}` = "/dashboard") =>
+    createPageAccess<Viewer>({ baseUrl: ORIGIN, path, store: createMemoryStore() })
+  const build = (dashboardAccess: PageGuard) =>
+    createServer({ dashboardAccess, enableDashboard: false, enableIntrospection: false, name: "s", version: "1.0.0" })
+
+  it("guards a page that doesn't name it, and its links open the page", async () => {
+    const access = pages()
+    const server = build(access)
+    server.addRoute({
+      handler: (c) => c.json({ viewer: access.viewer(c).orUndefined() ?? null }),
+      method: "GET",
+      path: "/dashboard",
+    })
+    expect((await server.fetch(new Request(`${ORIGIN}/dashboard`))).status).toBe(401)
+
+    const token = new URL(await access.link({ user: "alice" })).searchParams.get("t") ?? ""
+    const opened = await server.fetch(
+      new Request(`${ORIGIN}/dashboard/_open`, {
+        body: new URLSearchParams({ t: token }),
+        headers: { origin: ORIGIN },
+        method: "POST",
+      }),
+    )
+    const cookie = (opened.headers.get("set-cookie") ?? "").split(";")[0] ?? ""
+    const page = await server.fetch(new Request(`${ORIGIN}/dashboard`, { headers: { cookie } }))
+    expect(await page.json()).toEqual({ viewer: { user: "alice" } })
+  })
+
+  it("refuses a page access that overlaps it, as with the dashboard on", () => {
+    const server = build(pages())
+    expect(() => {
+      server.addRoute({
+        handler: (c) => c.text("x"),
+        method: "GET",
+        path: "/dashboard/admin/x",
+        protected: pages("/dashboard/admin"),
+      })
+    }).toThrow(/overlaps/)
+  })
+
+  it("guards the guard's own path when that isn't /dashboard", async () => {
+    const server = build(pages("/reports"))
+    server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/reports/q1" })
+    server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/open" })
+    expect((await server.fetch(new Request(`${ORIGIN}/reports/q1`))).status).toBe(401)
+    expect((await server.fetch(new Request(`${ORIGIN}/open`))).status).toBe(200)
   })
 })
