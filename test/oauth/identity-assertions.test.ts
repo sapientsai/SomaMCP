@@ -623,6 +623,34 @@ describe("the hook", () => {
     expect((await exchange({}, { assertion })).said).toContain("it was already used")
   })
 
+  it("leaves the assertion good for another try when the time runs out while the token is signed", async () => {
+    fakeTimers()
+    const signing = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    const store = createMemoryStore()
+    const { exchange } = setup({
+      accessTokenClaims: (user) => {
+        const real = crypto.subtle.sign.bind(crypto.subtle)
+        vi.spyOn(crypto.subtle, "sign").mockImplementationOnce(async (...args: Parameters<typeof real>) => {
+          signing.resolve()
+          await late.promise
+          return real(...args)
+        })
+        return directory(user)
+      },
+      store: { ...store, delete: (key) => store.delete(key).then(() => released.resolve()) },
+    })
+    const assertion = await identity()
+    const answer = exchange({}, { assertion })
+    await signing.promise
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect((await answer).said).toContain("503 server_error")
+    late.resolve()
+    await released.promise
+    expect((await exchange({}, { assertion })).status).toBe(200)
+  })
+
   it("can't get two tokens for one assertion by running past its last moment", async () => {
     vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] })
     const turns = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]

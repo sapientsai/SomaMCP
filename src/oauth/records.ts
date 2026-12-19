@@ -22,6 +22,8 @@ const KEY = {
   pending: "transaction:",
   refreshed: "refreshed:",
   remote: "remote:",
+  remoteFailed: "remote-failed:",
+  remoteGone: "remote-gone:",
   revoked: "revoked:",
   upstream: "upstream:",
   usedAssertion: "used-assertion:",
@@ -79,7 +81,10 @@ const clientDocumentSchema = z.object({
   keepUntil: date,
 })
 
-/** What a URL last answered (remoteCache.ts). Without a `body`, the last try failed. */
+/** A moment noted about a URL (remoteCache.ts). Apart from its answer, so a failure never writes over one. */
+const remoteMomentSchema = z.object({ at: date, url: z.string() })
+
+/** What a URL last answered (remoteCache.ts). 2.20.0 also saved one with no `body`, for a try that failed. */
 const remoteSchema = z.object({
   askedAt: date,
   body: z.unknown().optional(),
@@ -260,7 +265,17 @@ export const createRecords = (store: TokenStore) => {
   }
 
   // Hashed, for the same reason as documentKey.
-  const remoteKey = async (url: string): Promise<string> => `${KEY.remote}${toHex(await sha256(url))}`
+  const remoteKey = async (url: string, prefix: string = KEY.remote): Promise<string> =>
+    `${prefix}${toHex(await sha256(url))}`
+
+  const remoteMoments = (prefix: string) => ({
+    find: async (url: string): Promise<Option<Date>> =>
+      decode(remoteMomentSchema, await store.get(await remoteKey(url, prefix)))
+        .filter((record) => record.url === url)
+        .map((record) => record.at),
+    save: async (url: string, at: Date, seconds: number): Promise<void> =>
+      store.save(await remoteKey(url, prefix), { at, url }, seconds),
+  })
 
   const remote = {
     find: async (url: string): Promise<Option<RemoteRecord>> =>
@@ -394,6 +409,10 @@ export const createRecords = (store: TokenStore) => {
     pending,
     refreshed,
     remote,
+    /** When a fetch of a URL last failed. */
+    remoteFailed: remoteMoments(KEY.remoteFailed),
+    /** When the last fetch began that said a URL's answer no longer holds. */
+    remoteGone: remoteMoments(KEY.remoteGone),
     revocations,
     upstream,
     usedAssertions,

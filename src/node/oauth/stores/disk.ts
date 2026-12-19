@@ -104,11 +104,11 @@ export const createDiskStore = (options: DiskStoreOptions): TokenStore => {
     )
   }
 
+  /** Leaves an expired file to the sweep: by now the name may hold a newer one. */
   const get = async (key: string): Promise<unknown> => {
     await ready
     const file = fileFor(key)
     const entry = await readEntry(key, file)
-    if (entry.exists((e) => !isCurrent(e))) await rm(file, { force: true })
     return entry
       .filter(isCurrent)
       .map((e) => e.value)
@@ -162,19 +162,33 @@ export const createDiskStore = (options: DiskStoreOptions): TokenStore => {
       .orUndefined()
   }
 
-  /** Remove a file whose entry has expired, or that is not a valid entry at all. */
+  /** Whether a file's entry has expired, or is not a valid entry at all. A file that can't be read is neither. */
+  const isStale = async (file: string): Promise<boolean> =>
+    (await Try.fromPromise(readFile(file, "utf-8")))
+      .toOption()
+      .exists((text) => !parseFileEntry(text).exists(isCurrent))
+
+  /**
+   * Removes a stale file. A save can put a new one under its name after the look, so it is moved to a private
+   * name first, as `take` does, and looked at again. A new one goes back, unless a newer still has the name.
+   */
   const sweep = async (name: string): Promise<void> => {
     const file = join(directory, name)
-    const text = await Try.fromPromise(readFile(file, "utf-8"))
-    if (text.isFailure()) return
-    const stale = text
-      .toOption()
-      .flatMap(parseFileEntry)
-      .fold(
-        () => true,
-        (entry) => !isCurrent(entry),
+    if (!(await isStale(file))) return
+    const claim = `${file}.${randomUUID()}.claim${extension}`
+    if ((await Try.fromPromise(rename(file, claim))).isFailure()) return
+    if (!(await isStale(claim))) {
+      const returned = await Try.fromPromise(link(claim, file))
+      // Without hard links, a rename is all there is.
+      if (
+        returned.fold(
+          (error) => !isTaken(error),
+          () => false,
+        )
       )
-    if (stale) await rm(file, { force: true })
+        return rename(claim, file)
+    }
+    await rm(claim, { force: true })
   }
 
   const cleanup = async (): Promise<void> => {
@@ -186,20 +200,36 @@ export const createDiskStore = (options: DiskStoreOptions): TokenStore => {
       },
       (all) =>
         List(all.filter((name) => name.endsWith(extension))).foldLeft(Promise.resolve())((previous, name) =>
-          previous.then(() => sweep(name).catch(() => {})),
+          previous.then(() => inTurn(join(directory, name), () => sweep(name)).catch(() => {})),
         ),
     )
   }
   const stop = background(options.cleanupIntervalMs ?? CLEANUP_INTERVAL_MS, () => void cleanup())
 
+  /**
+   * This store's calls on one file, one after another: while the sweep has a file aside, a read would miss it and
+   * a delete would leave it to come back. Other processes' calls can still meet that moment.
+   */
+  const turns = new Map<string, Promise<unknown>>()
+  const inTurn = <R>(file: string, work: () => Promise<R>): Promise<R> => {
+    const turn = (turns.get(file) ?? Promise.resolve()).then(work)
+    const settled = turn
+      .catch(() => {})
+      .then(() => {
+        if (turns.get(file) === settled) turns.delete(file)
+      })
+    turns.set(file, settled)
+    return turn
+  }
+
   return {
-    add,
+    add: (key, value, ttl) => inTurn(fileFor(key), () => add(key, value, ttl)),
     cleanup,
     close: stop,
     // A failed delete only leaves an entry behind until it expires.
-    delete: (key) => rm(fileFor(key), { force: true }).catch(() => {}),
-    get,
-    save,
-    take,
+    delete: (key) => inTurn(fileFor(key), () => rm(fileFor(key), { force: true })).catch(() => {}),
+    get: (key) => inTurn(fileFor(key), () => get(key)),
+    save: (key, value, ttl) => inTurn(fileFor(key), () => save(key, value, ttl)),
+    take: (key) => inTurn(fileFor(key), () => take(key)),
   }
 }

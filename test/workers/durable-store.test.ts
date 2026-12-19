@@ -92,6 +92,18 @@ describe("the Durable Object store", () => {
     expect(await op({ key: "jti-2", op: "get" })).toBe("new")
   })
 
+  it.each(["add", "save"])("records nothing when %s can't schedule the sweep, and says so", async (write) => {
+    const key = `unswept-${write}`
+    await op({ op: "breakAlarm", value: true })
+    expect(await op({ key, op: write, ttl: 60, value: "first" })).toEqual({
+      failed: expect.stringContaining("no alarm"),
+    })
+    await op({ op: "breakAlarm", value: false })
+    expect(await op({ key, op: "get" })).toBeNull()
+    await op({ key, op: write, ttl: 60, value: "second" })
+    expect(await op({ key, op: "get" })).toBe("second")
+  })
+
   it("takes a value once when one request asks many times at once", async () => {
     await op({ key: "code-1", op: "save", value: "secret" })
     const takes = (await op({ count: 24, key: "code-1", op: "takeMany" })) as ReadonlyArray<unknown>

@@ -243,17 +243,15 @@ export const createAssertionGrant = (
         steps.enter("recording the assertion as used")
         return (await useOnce(issuer, assertion)).foldAsync<Either<OAuthError, AssertionToken>>(
           async () => {
-            // The time ran out while the store was writing.
-            if (signal.aborted) return giveBack(issuer, assertion)
             steps.enter("signing the token")
-            return Right(
-              await issue(
-                outcome.access.getOrElse(() => ({})),
-                audience,
-                client.clientId,
-                scope,
-              ),
+            const token = await issue(
+              outcome.access.getOrElse(() => ({})),
+              audience,
+              client.clientId,
+              scope,
             )
+            // The time ran out while the store was writing, or since.
+            return signal.aborted ? giveBack(issuer, assertion) : Right(token)
           },
           (spent) => Promise.resolve(Left(spent)),
         )
