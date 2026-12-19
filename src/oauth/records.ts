@@ -22,6 +22,7 @@ const KEY = {
   pending: "transaction:",
   refreshed: "refreshed:",
   remote: "remote:",
+  remoteFailure: "remote-failed:",
   revoked: "revoked:",
   upstream: "upstream:",
   usedAssertion: "used-assertion:",
@@ -79,7 +80,10 @@ const clientDocumentSchema = z.object({
   keepUntil: date,
 })
 
-/** What a URL last answered (remoteCache.ts). Without a `body`, the last try failed. */
+/** When a fetch of a URL last failed (remoteCache.ts). Apart from its answer, so a failure never writes over one. */
+const remoteFailureSchema = z.object({ failedAt: date, url: z.string() })
+
+/** What a URL last answered (remoteCache.ts). 2.20.0 also saved one with no `body`, for a try that failed. */
 const remoteSchema = z.object({
   askedAt: date,
   body: z.unknown().optional(),
@@ -260,9 +264,21 @@ export const createRecords = (store: TokenStore) => {
   }
 
   // Hashed, for the same reason as documentKey.
-  const remoteKey = async (url: string): Promise<string> => `${KEY.remote}${toHex(await sha256(url))}`
+  const remoteKey = async (url: string, prefix: string = KEY.remote): Promise<string> =>
+    `${prefix}${toHex(await sha256(url))}`
+
+  const remoteFailures = {
+    /** When a fetch of `url` last failed, for as long as `save` was told to remember it. */
+    find: async (url: string): Promise<Option<Date>> =>
+      decode(remoteFailureSchema, await store.get(await remoteKey(url, KEY.remoteFailure)))
+        .filter((record) => record.url === url)
+        .map((record) => record.failedAt),
+    save: async (url: string, seconds: number): Promise<void> =>
+      store.save(await remoteKey(url, KEY.remoteFailure), { failedAt: new Date(), url }, seconds),
+  }
 
   const remote = {
+    delete: async (url: string): Promise<void> => store.delete(await remoteKey(url)),
     find: async (url: string): Promise<Option<RemoteRecord>> =>
       decode(remoteSchema, await store.get(await remoteKey(url))).filter(
         (record) => record.url === url && !lapsed(record.keepUntil),
@@ -394,6 +410,7 @@ export const createRecords = (store: TokenStore) => {
     pending,
     refreshed,
     remote,
+    remoteFailures,
     revocations,
     upstream,
     usedAssertions,

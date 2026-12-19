@@ -104,11 +104,11 @@ export const createDiskStore = (options: DiskStoreOptions): TokenStore => {
     )
   }
 
+  /** Leaves an expired file to the sweep: by now the name may hold a newer one. */
   const get = async (key: string): Promise<unknown> => {
     await ready
     const file = fileFor(key)
     const entry = await readEntry(key, file)
-    if (entry.exists((e) => !isCurrent(e))) await rm(file, { force: true })
     return entry
       .filter(isCurrent)
       .map((e) => e.value)
@@ -162,19 +162,33 @@ export const createDiskStore = (options: DiskStoreOptions): TokenStore => {
       .orUndefined()
   }
 
-  /** Remove a file whose entry has expired, or that is not a valid entry at all. */
+  /** Whether a file's entry has expired, or is not a valid entry at all. A file that can't be read is neither. */
+  const isStale = async (file: string): Promise<boolean> =>
+    (await Try.fromPromise(readFile(file, "utf-8")))
+      .toOption()
+      .exists((text) => !parseFileEntry(text).exists(isCurrent))
+
+  /**
+   * Removes a stale file. A save can put a new one under its name after the look, so it is moved to a private
+   * name first, as `take` does, and looked at again. A new one goes back, unless a newer still has the name.
+   */
   const sweep = async (name: string): Promise<void> => {
     const file = join(directory, name)
-    const text = await Try.fromPromise(readFile(file, "utf-8"))
-    if (text.isFailure()) return
-    const stale = text
-      .toOption()
-      .flatMap(parseFileEntry)
-      .fold(
-        () => true,
-        (entry) => !isCurrent(entry),
+    if (!(await isStale(file))) return
+    const claim = `${file}.${randomUUID()}.claim${extension}`
+    if ((await Try.fromPromise(rename(file, claim))).isFailure()) return
+    if (!(await isStale(claim))) {
+      const returned = await Try.fromPromise(link(claim, file))
+      // Without hard links, a rename is all there is.
+      if (
+        returned.fold(
+          (error) => !isTaken(error),
+          () => false,
+        )
       )
-    if (stale) await rm(file, { force: true })
+        return rename(claim, file)
+    }
+    await rm(claim, { force: true })
   }
 
   const cleanup = async (): Promise<void> => {

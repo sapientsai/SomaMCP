@@ -25,6 +25,17 @@ export class TestStoreObject extends OAuthStoreObject {
     )
     await this.ctx.storage.deleteAlarm()
   }
+
+  /** Makes `setAlarm` fail until it is called again with false. */
+  async breakAlarm(broken: boolean): Promise<void> {
+    const { storage } = this.ctx
+    if (!broken) return void Reflect.deleteProperty(storage, "setAlarm")
+    await storage.deleteAlarm()
+    Object.defineProperty(storage, "setAlarm", {
+      configurable: true,
+      value: () => Promise.reject(new Error("no alarm")),
+    })
+  }
 }
 
 const namespace = env.OAUTH_STORE as OAuthStoreNamespace
@@ -77,13 +88,19 @@ server.addTool({
 
 type Op = { op: string; key?: string; value?: unknown; ttl?: number; sharded?: boolean; count?: number }
 
-type TestStub = { rows: () => Promise<number>; plantExpired: (key: string) => Promise<void> }
+type TestStub = {
+  breakAlarm: (broken: boolean) => Promise<void>
+  plantExpired: (key: string) => Promise<void>
+  rows: () => Promise<number>
+}
 const testObject = (): TestStub =>
   namespace.get(namespace.idFromName("somamcp-oauth/0") as never) as unknown as TestStub
 
 const runOp = async ({ op, key = "", value, ttl, sharded: useShards, count = 1 }: Op): Promise<unknown> => {
   const target = useShards ? sharded : store
   switch (op) {
+    case "breakAlarm":
+      return testObject().breakAlarm(value === true)
     case "save":
       return target.save(key, value, ttl)
     case "get":
@@ -118,7 +135,7 @@ export { OAuthStoreObject }
 export default {
   fetch: async (request: Request, workerEnv: object, ctx: ExecutionContext): Promise<Response> => {
     if (new URL(request.url).host !== "store.test") return server.fetch(request, workerEnv, ctx)
-    const result = await runOp((await request.json()) as Op)
+    const result = await runOp((await request.json()) as Op).catch((error: unknown) => ({ failed: String(error) }))
     return Response.json({ result: result ?? null })
   },
 }

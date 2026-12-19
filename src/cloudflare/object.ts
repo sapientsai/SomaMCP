@@ -59,17 +59,20 @@ export class OAuthStoreObject extends DurableObject {
 
   /** Saves `json` under `key`, expiring at `expires` (milliseconds since the epoch), or never when null. */
   async save(key: string, json: string, expires: Wire<number | null>): Promise<void> {
+    // First, so a caller told that this failed finds nothing saved. An alarm with nothing to sweep does no harm.
+    if (expires !== null) await this.#sweepBy(expires)
     this.#sql(
       "INSERT INTO records (key, value, expires) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires = excluded.expires",
       key,
       json,
       expires,
     )
-    if (expires !== null) await this.#sweepBy(expires)
   }
 
   /** Saves `json` under `key` unless a live record is there, and says whether it did. One step, like `take`. */
   async add(key: string, json: string, expires: Wire<number | null>): Promise<boolean> {
+    // First, as in `save`: a key taken by an add that failed would refuse its caller's next try.
+    if (expires !== null) await this.#sweepBy(expires)
     this.#sql("DELETE FROM records WHERE key = ? AND expires <= ?", key, Date.now())
     const added = this.#sql(
       "INSERT INTO records (key, value, expires) VALUES (?, ?, ?) ON CONFLICT (key) DO NOTHING RETURNING key",
@@ -77,7 +80,6 @@ export class OAuthStoreObject extends DurableObject {
       json,
       expires,
     )
-    if (added.length > 0 && expires !== null) await this.#sweepBy(expires)
     return added.length > 0
   }
 
