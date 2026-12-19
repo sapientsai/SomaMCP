@@ -8,8 +8,14 @@
  * `take` removes a key and returns its value. Codes and refresh tokens rely on it to be used
  * once, so a store shared between processes should implement it as one atomic operation. A
  * store without it gets `get` followed by `delete`, which two processes can interleave.
+ *
+ * `add` saves a value only when the key is absent, and resolves whether it did. Of several callers
+ * adding one key at once, one gets `true`. It makes a signed assertion usable once, so it has to be one
+ * atomic operation, and nothing stands in for a store without it: what needs it refuses that store. An
+ * entry that has expired may still count as present until it is swept.
  */
 export type TokenStore = {
+  add?: (key: string, value: unknown, ttl?: number) => Promise<boolean>
   cleanup: () => Promise<void>
   /** Stop any timers the store runs. */
   close?: () => void

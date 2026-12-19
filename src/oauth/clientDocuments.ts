@@ -118,6 +118,9 @@ export const createClientDocuments = (
     return Option.none()
   }
 
+  /** Whether a client's keys may be fetched from `url`: the list that says which documents may be. */
+  const takesKeysFrom = (url: string): boolean => url.startsWith("https://") && hosts.contains(hostOf(url))
+
   /** What `body` says about the client, or why it can't be used. */
   const readDocument = (clientId: string, body: unknown): Either<string, ClientDocument> => {
     const parsed = documentSchema.safeParse(body)
@@ -145,7 +148,7 @@ export const createClientDocuments = (
       return Left("it doesn't use the authorization code grant")
     if (document.jwks !== undefined && document.jwks_uri !== undefined) return Left("it has both jwks and jwks_uri")
     if (document.jwks?.keys.some((key) => "d" in key || "k" in key)) return Left("it holds a private key")
-    if (Option(document.jwks_uri).exists((uri) => !(uri.startsWith("https://") && hosts.contains(hostOf(uri)))))
+    if (Option(document.jwks_uri).exists((uri) => !takesKeysFrom(uri)))
       return Left("its jwks_uri is not at an address this server accepts")
     return Right({
       authMethods: methods,
@@ -230,7 +233,7 @@ export const createClientDocuments = (
       (problem) => Left(problem),
     )
 
-  return { find, refusal }
+  return { find, refusal, takesKeysFrom }
 }
 
 /** The document as the rest of the server sees any client. */

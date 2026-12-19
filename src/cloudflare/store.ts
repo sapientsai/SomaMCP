@@ -4,6 +4,7 @@ import type { AtomicTokenStore } from "../oauth/stores/types.js"
 
 /** The calls `createDurableObjectStore` makes on an `OAuthStoreObject`, over RPC. */
 export type OAuthStoreStub = {
+  add: (key: string, json: string, expires: Wire<number | null>) => Promise<boolean>
   delete: (key: string) => Promise<void>
   get: (key: string) => Promise<Wire<string | undefined>>
   save: (key: string, json: string, expires: Wire<number | null>) => Promise<void>
@@ -62,14 +63,17 @@ export const createDurableObjectStore = (options: DurableObjectStoreOptions): At
     options.namespace.get(options.namespace.idFromName(`${name}/${shard}`) as never)
   const objectFor = (key: string): OAuthStoreStub => stub(hash(key) % shards)
 
+  // A falsy ttl never expires, as everywhere else in the OAuth server.
+  const expiryFor = (ttl?: number): Wire<number | null> => (ttl ? Date.now() + ttl * 1000 : null)
+
   return {
+    add: (key, value, ttl) => objectFor(key).add(key, JSON.stringify(value), expiryFor(ttl)),
     cleanup: async () => {
       await Promise.all(Array.from({ length: shards }, (_, shard) => stub(shard).sweep()))
     },
     delete: (key) => objectFor(key).delete(key),
     get: async (key) => parse(await objectFor(key).get(key)),
-    // A falsy ttl never expires, as everywhere else in the OAuth server.
-    save: (key, value, ttl) => objectFor(key).save(key, JSON.stringify(value), ttl ? Date.now() + ttl * 1000 : null),
+    save: (key, value, ttl) => objectFor(key).save(key, JSON.stringify(value), expiryFor(ttl)),
     take: async (key) => parse(await objectFor(key).take(key)),
   }
 }

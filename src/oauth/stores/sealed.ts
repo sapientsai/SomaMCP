@@ -1,5 +1,5 @@
 import type { Either } from "functype"
-import { Left, Try } from "functype"
+import { Left, Option, Try } from "functype"
 
 import type { Logger } from "../../types/server.js"
 import type { TokenStore } from "./types.js"
@@ -49,8 +49,20 @@ export const createSealedStore = (inner: TokenStore, sealer: Sealer, logger: Pic
       )
   }
 
+  /** Offered only when `inner` has it, so a store that can't add atomically still shows that it can't. */
+  const addTo = (target: TokenStore): Pick<TokenStore, "add"> =>
+    Option(target.add).fold<Pick<TokenStore, "add">>(
+      () => ({}),
+      () => ({
+        // Called on the store itself, which may be a class that needs its `this`.
+        add: async (name, value, ttl) =>
+          (await target.add?.(name, await sealer.seal(JSON.stringify(value), name), ttl)) === true,
+      }),
+    )
+
   const store: TokenStore & { [MARK]: true } = {
     [MARK]: true,
+    ...addTo(inner),
     cleanup: () => inner.cleanup(),
     close: () => inner.close?.(),
     delete: (name) => inner.delete(name),

@@ -11,6 +11,7 @@ const fakeNamespace = () => {
     get: (id) => {
       names.push(String(id))
       return {
+        add: async () => true,
         delete: async () => {},
         get: async () => undefined,
         save: async () => {},
