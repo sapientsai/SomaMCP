@@ -6,6 +6,7 @@ import type { Either } from "functype"
 import { Left, Option, Right, Try } from "functype"
 
 import { readBounded } from "../utils/body.js"
+import { within } from "./budget.js"
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
@@ -54,22 +55,26 @@ const read = async (response: Response, maxBytes: number): Promise<Either<Remote
 }
 
 /** The JSON at `url`, or why there is none. Never rejects. */
-export const fetchJson = async (
+export const fetchJson = (
   fetch: Fetch,
   url: string,
   maxBytes: number,
   timeoutMs = TIMEOUT_MS,
 ): Promise<Either<RemoteProblem, RemoteJson>> => {
-  const signal = AbortSignal.timeout(timeoutMs)
-  // Raced as well as passed on: a custom fetch may not heed the signal, and it must cover the body too.
-  const late = new Promise<never>((_resolve, reject) => {
-    signal.addEventListener("abort", () => reject(new Error("timed out")), { once: true })
-  })
+  const controller = new AbortController()
+  const { signal } = controller
   const work = Promise.resolve()
     .then(() => fetch(url, { headers: { Accept: "application/json" }, redirect: "manual", signal }))
     .then((response) => read(response, maxBytes))
-  return (await Try.fromPromise(Promise.race([work, late]))).fold(
-    () => notRetrieved(signal.aborted ? "it took too long" : "it could not be reached", true),
-    (result) => result,
+  const answer = Try.fromPromise(work).then((tried) =>
+    tried.fold(
+      () => notRetrieved("it could not be reached", true),
+      (result) => result,
+    ),
   )
+  // Timed as well as aborted: a custom fetch may not heed the signal, and the limit must cover the body too.
+  return within<RemoteProblem, RemoteJson>(answer, timeoutMs, () => {
+    controller.abort(new DOMException("The fetch took too long.", "TimeoutError"))
+    return { _tag: "NotRetrieved", reason: "it took too long", transient: true }
+  })
 }

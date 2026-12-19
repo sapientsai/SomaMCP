@@ -1,15 +1,42 @@
 // A time limit on work this server waits for, such as a token request that fetches from other servers.
 import type { Either } from "functype"
-import { Left } from "functype"
+import { Left, Ref } from "functype"
 
 /**
- * `work`'s answer, or `late` once `ms` have passed without one. What `work` still does after that goes on,
- * and its answer is dropped. Nothing waits on a timer: the runtime's own, unref'd, does the counting.
+ * `work`'s answer, or `late`'s once `ms` have passed without one. `late` runs only then: the timer is cleared
+ * as soon as `work` settles. Nothing stops `work`, so what it still does after that goes on, and its answer
+ * is dropped.
  */
-export const within = <E, A>(work: Promise<Either<E, A>>, ms: number, late: () => E): Promise<Either<E, A>> => {
-  const signal = AbortSignal.timeout(ms)
-  const timedOut = new Promise<Either<E, A>>((resolve) => {
-    signal.addEventListener("abort", () => resolve(Left(late())), { once: true })
+export const within = <E, A>(work: Promise<Either<E, A>>, ms: number, late: () => E): Promise<Either<E, A>> =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(Left(late())), ms)
+    work.finally(() => clearTimeout(timer)).then(resolve, reject)
   })
-  return Promise.race([work, timedOut])
+
+type Step = { readonly name: string; readonly startedAt: number }
+
+/**
+ * Which step some work has reached, and how long each took, to say where it was when it ran out of time.
+ * Holds names and times only, so it can go in a log.
+ */
+export const createSteps = (first: string) => {
+  const step = (name: string): Step => ({ name, startedAt: Date.now() })
+  const steps = Ref<ReadonlyArray<Step>>([step(first)])
+  return {
+    /** Ends the step before it. */
+    enter: (name: string): void => {
+      steps.set([...steps.get(), step(name)])
+    },
+    /** Such as "accessTokenClaims (7800 ms), after client authentication (200 ms)". */
+    toString: (): string => {
+      const now = Date.now()
+      const timed = steps
+        .get()
+        .map(({ name, startedAt }, at, all) => `${name} (${(all[at + 1]?.startedAt ?? now) - startedAt} ms)`)
+      const before = timed.slice(0, -1)
+      return `${timed.at(-1) ?? ""}${before.length > 0 ? `, after ${before.join(", ")}` : ""}`
+    },
+  }
 }
+
+export type Steps = ReturnType<typeof createSteps>

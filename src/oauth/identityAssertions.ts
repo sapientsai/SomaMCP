@@ -13,6 +13,7 @@ import { decodeJwt, type JSONWebKeySet, type JWTPayload } from "jose"
 import type { Logger } from "../types/server.js"
 import type { AssertionClaimsSource } from "./accessClaims.js"
 import { type Assertion, readKeySet, verifyAssertion } from "./assertions.js"
+import type { Steps } from "./budget.js"
 import { OAuthError as Errors, type OAuthError } from "./errors.js"
 import type { JwtSigner } from "./jwt.js"
 import type { ClientDocument, Records } from "./records.js"
@@ -198,9 +199,12 @@ export const createAssertionGrant = (
     client: ClientDocument,
     audience: string,
     scope: ReadonlyArray<string>,
+    steps: Steps,
   ): Promise<Either<OAuthError, AssertionToken>> => {
+    steps.enter("recording it as used")
     const spent = await useOnce(issuer, assertion)
     if (spent.isSome()) return Left(spent.getOrElse(() => Errors.assertionUnchecked()))
+    steps.enter("accessTokenClaims")
     return (
       await claimsFor({ claims: assertion.claims, clientId: client.clientId, issuer, resource: audience })
     ).foldAsync<Either<OAuthError, AssertionToken>>(
@@ -211,6 +215,7 @@ export const createAssertionGrant = (
           logger.error("[somamcp/oauth] nothing was issued: accessTokenClaims gave no sub for an identity assertion.")
           return Left(Errors.signInUnchecked())
         }
+        steps.enter("signing the token")
         return Right(
           await issue(
             outcome.access.getOrElse(() => ({})),
@@ -223,11 +228,13 @@ export const createAssertionGrant = (
     )
   }
 
-  /** The token for `request`, from a client that has proved who it is. */
+  /** The token for `request`, from a client that has proved who it is. Tells `steps` how far it has got. */
   const exchange = async (
     request: AssertionRequest,
     client: ClientDocument,
+    steps: Steps,
   ): Promise<Either<OAuthError, AssertionToken>> => {
+    steps.enter("checking the assertion with its issuer's keys")
     const token = request.assertion ?? ""
     if (token === "") return Left(Errors.invalidRequest("The request needs an assertion."))
     const unverified = Try(() => decodeJwt(token)).toOption()
@@ -255,7 +262,7 @@ export const createAssertionGrant = (
                   )
                   .foldAsync<Either<OAuthError, AssertionToken>>(
                     (problem) => Left(problem),
-                    ({ audience, scope }) => answer(assertion, entry.issuer, client, audience, scope),
+                    ({ audience, scope }) => answer(assertion, entry.issuer, client, audience, scope, steps),
                   ),
               (problem) => Left(problem),
             ),

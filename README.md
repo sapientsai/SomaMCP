@@ -651,7 +651,7 @@ Worth knowing:
 - **The client signs for itself** with `private_key_jwt`. Claude does, from a second document of its own. A client whose document has that method must then use it for ordinary sign-ins too, and Claude does that as well. Its refresh tokens need the proof from then on: turn `identityAssertions` off, and it has to sign in again. A registered client can't use this grant.
 - **The token** lasts an hour at most, with no refresh token: Claude sends a new assertion. It is for a resource server that checks tokens by itself. It opens nothing on this server's own `/mcp`, and `revokeUser` doesn't reach it.
 - **Every refresh by a client with a document reads that document,** from the store while it is fresh. While the client's host is down, the last copy serves for a day. If the host says the document is gone, the refresh is refused and the refresh token is kept.
-- **The whole exchange has 8 seconds,** your hook included, because Claude waits 10. After that the client gets `server_error`.
+- **The whole exchange has 8 seconds,** your hook included, because Claude waits 10. After that the client gets `server_error`, and the log names the step that was still running and how long each one took. Nothing stops your hook, so give its own requests a time limit.
 - **Don't tie an MCP session to one access token** on the resource server: Claude can get a new token while it keeps its session. If you must, answer 404 when the tie breaks, so the client starts a new session. somamcp keeps no sessions.
 
 ## Content-Array Tool Returns

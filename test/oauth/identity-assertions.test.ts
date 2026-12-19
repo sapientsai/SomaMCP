@@ -101,6 +101,16 @@ const directory: AccessTokenClaims = (user) => {
     : { refuse: "You have no account here." }
 }
 
+/** Fake `setTimeout`, with `AbortSignal.timeout` on the same clock: vitest leaves that one real. */
+const fakeTimers = () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms)
+    return controller.signal
+  })
+}
+
 type Answer = () => Promise<Response> | Response
 
 const setup = (overrides: Partial<OAuthProxyConfig> = {}) => {
@@ -500,19 +510,64 @@ describe("the hook", () => {
     expect(logger.error).toHaveBeenCalled()
   })
 
-  it("has until 8 seconds are up, with everything before it", async () => {
-    const limits: number[] = []
-    const real = AbortSignal.timeout.bind(AbortSignal)
-    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-      limits.push(ms)
-      // A hundredth of the wait, so the test needn't sit it out.
-      return real(ms === 8_000 ? 80 : ms)
+  it("has until 8 seconds are up, with everything before it, and the log names the step it was in", async () => {
+    fakeTimers()
+    const limits = vi.spyOn(globalThis, "setTimeout")
+    const asked = Promise.withResolvers<void>()
+    const { exchange, logger } = setup({
+      accessTokenClaims: () => {
+        asked.resolve()
+        return new Promise(() => {})
+      },
     })
-    const { exchange, logger } = setup({ accessTokenClaims: () => new Promise(() => {}) })
-    expect((await exchange()).said).toContain("503 server_error")
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("took over 8 seconds"))
-    // Each of the four fetches got 2 seconds, inside the 8.
-    expect(limits).toEqual([8_000, 2_000, 2_000, 2_000, 2_000])
+    const answer = exchange()
+    await asked.promise
+    // Each of the four fetches got 2 seconds, inside the 8, and gave them back.
+    expect(limits.mock.calls.map(([, ms]) => ms)).toEqual([8_000, 2_000, 2_000, 2_000, 2_000])
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(7_999)
+    expect(logger.error).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await answer).said).toContain("503 server_error")
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(
+        /took over 8 seconds, so it was given up\. It was still in accessTokenClaims \(\d+ ms\), after client authentication \(\d+ ms\), checking the assertion with its issuer's keys \(\d+ ms\), recording it as used \(\d+ ms\)\.$/,
+      ),
+    )
+  })
+
+  it("names the step when the store, and not the hook, is what hangs", async () => {
+    fakeTimers()
+    const asked = Promise.withResolvers<void>()
+    // The client's own assertion is recorded first, and then the person's hangs.
+    const add = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockImplementation(() => {
+        asked.resolve()
+        return new Promise(() => {})
+      })
+    const { exchange, logger, seen } = setup({ store: { ...createMemoryStore(), add } })
+    const answer = exchange()
+    await asked.promise
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect((await answer).said).toContain("503 server_error")
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("still in recording it as used ("))
+    expect(seen).toEqual([])
+  })
+
+  // It once logged that it gave up 8 seconds after every exchange, however fast (#166).
+  it.each<[string, Record<string, string>, string]>([
+    ["succeeds", {}, "200 ok"],
+    ["is refused", { client_assertion: "not-a-jwt" }, "400 invalid_client"],
+  ])("leaves no timer, and logs nothing later, when the exchange %s in time", async (_name, fields, said) => {
+    fakeTimers()
+    const { exchange, logger } = setup()
+    expect((await exchange({}, fields)).said).toContain(said)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(logger.warn).not.toHaveBeenCalled()
   })
 })
 
