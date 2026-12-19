@@ -86,6 +86,39 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe("a store that fails while a link is opened", () => {
+  it("leaves the link good, and it still opens one session only", async () => {
+    const inner = createMemoryStore()
+    const save = vi.fn(inner.save)
+    const { pages, server } = setup({ ...inner, save })
+    const link = await pages.link({ user: "alice" })
+    save.mockRejectedValueOnce(new Error("disk full"))
+    expect((await openLink(server, link)).status).toBe(500)
+    const opened = await Promise.all([openLink(server, link), openLink(server, link), openLink(server, link)])
+    expect(opened.filter(({ status }) => status === 303)).toHaveLength(1)
+    expect(opened.filter((response) => response.headers.has("set-cookie"))).toHaveLength(1)
+  })
+
+  it("leaves no session behind for an opener that came second", async () => {
+    const inner = createMemoryStore()
+    const sessions = new Set<string>()
+    const { pages, server } = setup({
+      ...inner,
+      delete: (key) => {
+        sessions.delete(key)
+        return inner.delete(key)
+      },
+      save: (key, value, ttl) => {
+        if (key.startsWith("page-session:")) sessions.add(key)
+        return inner.save(key, value, ttl)
+      },
+    })
+    const link = await pages.link({ user: "alice" })
+    await Promise.all([openLink(server, link), openLink(server, link), openLink(server, link)])
+    expect(sessions.size).toBe(1)
+  })
+})
+
 describe("page links", () => {
   it("a tool call makes a link, and opening it leads to the dashboard", async () => {
     const { server } = setup()

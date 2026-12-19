@@ -21,6 +21,7 @@ const KEY = {
   paused: "paused:",
   pending: "transaction:",
   refreshed: "refreshed:",
+  refreshing: "refreshing:",
   remote: "remote:",
   remoteFailed: "remote-failed:",
   remoteGone: "remote-gone:",
@@ -65,6 +66,8 @@ const clientSchema = z.object({
  * unset, and fetched anew once it is set.
  */
 const clientDocumentSchema = z.object({
+  /** When the fetch that gave it began. 2.20.0 didn't say. */
+  askedAt: date.optional(),
   document: z.object({
     authMethods: z.array(z.string()),
     clientId: z.string(),
@@ -172,6 +175,7 @@ const grantSchema = z.object({
 
 export type ClientDocument = z.infer<typeof clientDocumentSchema>["document"]
 export type RemoteRecord = {
+  /** When the fetch that gave it began. */
   readonly askedAt: Date
   readonly body?: unknown
   readonly freshUntil: Date
@@ -195,6 +199,13 @@ const decode = <S extends z.ZodType>(schema: S, value: unknown): Option<z.infer<
 }
 
 const lapsed = (at: Date): boolean => at.getTime() < Date.now()
+
+/**
+ * Whether what is kept came from a fetch that began after `askedAt`, so what that one brought mustn't replace it.
+ * Only while it is fresh: an instance whose clock runs ahead mustn't hold off the others' answers for longer.
+ */
+const isNewer = (kept: { askedAt?: Date; freshUntil: Date }, askedAt: Date): boolean =>
+  Option(kept.askedAt).exists((at) => at > askedAt) && !lapsed(kept.freshUntil)
 
 /** Whole seconds until `at`, and at least one, for a store's `ttl`. */
 export const secondsUntil = (at: Date): number => Math.max(Math.ceil((at.getTime() - Date.now()) / 1000), 1)
@@ -238,8 +249,14 @@ export const createRecords = (store: TokenStore) => {
       (kept) => kept.document.clientId === clientId && !lapsed(kept.keepUntil),
     )
 
+  const hasNewerDocument = async (clientId: string, askedAt: Date): Promise<boolean> =>
+    (await findDocument(clientId)).exists((kept) => isNewer(kept, askedAt))
+
   const clientDocuments = {
-    delete: async (clientId: string): Promise<void> => store.delete(await documentKey(clientId)),
+    /** Forgets the document, unless it came from a fetch that began after `askedAt`. */
+    drop: async (clientId: string, askedAt: Date): Promise<void> => {
+      if (!(await hasNewerDocument(clientId, askedAt))) await store.delete(await documentKey(clientId))
+    },
     find: findDocument,
     /** Puts off the next fetch by `seconds`, without keeping the document any longer. */
     postpone: async (clientId: string, seconds: number): Promise<void> =>
@@ -252,10 +269,15 @@ export const createRecords = (store: TokenStore) => {
             secondsUntil(kept.keepUntil),
           ),
       ),
-    /** Fresh for `fresh` seconds, and kept for `keep`. */
-    save: async (document: ClientDocument, { fresh, keep }: { fresh: number; keep: number }): Promise<void> => {
+    /** Fresh for `fresh` seconds, and kept for `keep`, unless one from a fetch that began after `askedAt` is there. */
+    save: async (
+      document: ClientDocument,
+      { askedAt, fresh, keep }: { askedAt: Date; fresh: number; keep: number },
+    ): Promise<void> => {
+      if (await hasNewerDocument(document.clientId, askedAt)) return
       const now = Date.now()
       const kept: KeptDocument = {
+        askedAt,
         document,
         freshUntil: new Date(now + fresh * 1000),
         keepUntil: new Date(now + keep * 1000),
@@ -282,8 +304,11 @@ export const createRecords = (store: TokenStore) => {
       decode(remoteSchema, await store.get(await remoteKey(url))).filter(
         (record) => record.url === url && !lapsed(record.keepUntil),
       ),
-    save: async (record: RemoteRecord): Promise<void> =>
-      store.save(await remoteKey(record.url), record, secondsUntil(record.keepUntil)),
+    /** Unless an answer from a fetch that began later is there. */
+    save: async (record: RemoteRecord): Promise<void> => {
+      if ((await remote.find(record.url)).exists((kept) => isNewer(kept, record.askedAt))) return
+      await store.save(await remoteKey(record.url), record, secondsUntil(record.keepUntil))
+    },
   }
 
   type AssertionId = { jti: string; kind: "client" | "identity"; signer: string }
@@ -373,6 +398,15 @@ export const createRecords = (store: TokenStore) => {
       store.save(`${KEY.refreshed}${jti}`, answer, ttl),
   }
 
+  /** The client whose refresh is using a refresh token up, under the token's `jti`, until that refresh is done. */
+  const refreshing = {
+    delete: (jti: string): Promise<void> => store.delete(`${KEY.refreshing}${jti}`),
+    find: async (jti: string): Promise<Option<string>> =>
+      decode(z.string(), await store.get(`${KEY.refreshing}${jti}`)),
+    save: (jti: string, clientId: string, ttl: number): Promise<void> =>
+      store.save(`${KEY.refreshing}${jti}`, clientId, ttl),
+  }
+
   const upstream = {
     find: async (key: string): Promise<Option<UpstreamTokens>> =>
       decode(upstreamTokensSchema, await store.get(`${KEY.upstream}${key}`)),
@@ -408,6 +442,7 @@ export const createRecords = (store: TokenStore) => {
     paused,
     pending,
     refreshed,
+    refreshing,
     remote,
     /** When a fetch of a URL last failed. */
     remoteFailed: remoteMoments(KEY.remoteFailed),

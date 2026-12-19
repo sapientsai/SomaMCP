@@ -90,6 +90,18 @@ describe("a load that fails after another one succeeded", () => {
   })
 })
 
+describe("two answers for one URL", () => {
+  it("keep what the later fetch brought when the earlier one ends last", async () => {
+    const { cache, start } = setup()
+    const [earlier, later] = [await start(), await start()]
+    later.respond(Response.json({ keys: "new" }))
+    await later.answer
+    earlier.respond(Response.json({ keys: "old" }))
+    await earlier.answer
+    expect((await cache.load(URL_, { read })).orUndefined()).toBe("new")
+  })
+})
+
 describe("a host that says its answer is gone", () => {
   it("stops the stale copy from serving, also through a later outage, until there is a new one", async () => {
     const { cache, fetched, start } = setup()

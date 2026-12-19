@@ -102,7 +102,7 @@ export const createRemoteCache = (fetch: Fetch, records: Records, logger: Pick<L
                 FRESH.most,
               )
               await records.remote.save({
-                askedAt: new Date(),
+                askedAt: startedAt,
                 body,
                 freshUntil: inSeconds(fresh),
                 keepUntil: inSeconds(fresh + STALE),

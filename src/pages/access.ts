@@ -180,16 +180,24 @@ export const createPageAccess = <V>(config: PageAccessConfig): PageAccess<V> => 
     const form = await c.req.parseBody()
     const token = typeof form["t"] === "string" ? form["t"] : ""
     if (token === "") return expiredScreen()
-    const record = Option(
-      (await store.take(await keyFor(LINK_PREFIX, token))) as Wire<LinkRecord<V> | null | undefined>,
+    const linkKey = await keyFor(LINK_PREFIX, token)
+    const found = Option((await store.get(linkKey)) as Wire<LinkRecord<V> | null | undefined>)
+    return found.foldAsync(
+      () => Promise.resolve(expiredScreen()),
+      (link) => startSession(link, linkKey),
     )
-    return record.fold(() => Promise.resolve(expiredScreen()), startSession)
   }
 
-  const startSession = async ({ to, viewer }: LinkRecord<V>): Promise<Response> => {
+  /** The session is saved first, so a store that fails to leaves the link good. `take` then picks one opener. */
+  const startSession = async ({ to, viewer }: LinkRecord<V>, linkKey: string): Promise<Response> => {
     const session = toBase64Url(randomBytes(32))
+    const sessionKey = await keyFor(SESSION_PREFIX, session)
     const stored: SessionRecord<V> = { viewer }
-    await store.save(await keyFor(SESSION_PREFIX, session), stored, sessionLifetime)
+    await store.save(sessionKey, stored, sessionLifetime)
+    if (Option(await store.take(linkKey)).isNone()) {
+      await store.delete(sessionKey)
+      return expiredScreen()
+    }
     // A 303, so the browser fetches the page with GET and the token leaves the address bar.
     return new Response(null, {
       headers: { ...NO_STORE, Location: to, "Set-Cookie": setCookie(session, sessionLifetime) },

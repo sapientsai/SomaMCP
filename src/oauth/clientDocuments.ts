@@ -175,7 +175,7 @@ export const createClientDocuments = (
     })
   }
 
-  const keep = async (document: ClientDocument, maxAge: Option<number>): Promise<void> => {
+  const keep = async (document: ClientDocument, maxAge: Option<number>, askedAt: Date): Promise<void> => {
     const fresh = Math.min(
       Math.max(
         maxAge.getOrElse(() => FRESH.unsaid),
@@ -183,17 +183,18 @@ export const createClientDocuments = (
       ),
       FRESH.most,
     )
-    await records.clientDocuments.save(document, { fresh, keep: fresh + STALE })
+    await records.clientDocuments.save(document, { askedAt, fresh, keep: fresh + STALE })
   }
 
   const fetchDocument = async (
     clientId: string,
     last: Option<ClientDocument>,
-  ): Promise<Either<OAuthError, ClientDocument>> =>
-    (await fetchJson(fetch, clientId, MAX_BYTES)).foldAsync<Either<OAuthError, ClientDocument>>(
+  ): Promise<Either<OAuthError, ClientDocument>> => {
+    const askedAt = new Date()
+    return (await fetchJson(fetch, clientId, MAX_BYTES)).foldAsync<Either<OAuthError, ClientDocument>>(
       async (problem) => {
         // Gone, or moved: the client's doing, as a document that fails its checks is.
-        if (problem._tag === "Unusable" || !problem.transient) return refused(clientId, problem.reason)
+        if (problem._tag === "Unusable" || !problem.transient) return refused(clientId, problem.reason, askedAt)
         return last.foldAsync<Either<OAuthError, ClientDocument>>(
           () => {
             logger.warn(`[somamcp/oauth] no client document at ${clientId}: ${problem.reason}.`)
@@ -211,18 +212,23 @@ export const createClientDocuments = (
       },
       async ({ body, maxAge }) =>
         readDocument(clientId, body).foldAsync<Either<OAuthError, ClientDocument>>(
-          (reason) => refused(clientId, reason),
+          (reason) => refused(clientId, reason, askedAt),
           async (document) => {
-            await keep(document, maxAge)
+            await keep(document, maxAge, askedAt)
             return Right(document)
           },
         ),
     )
+  }
 
   /** A document that is gone, or says something else now, replaces the last good one: the client changed it. */
-  const refused = async (clientId: string, reason: string): Promise<Either<OAuthError, ClientDocument>> => {
+  const refused = async (
+    clientId: string,
+    reason: string,
+    askedAt: Date,
+  ): Promise<Either<OAuthError, ClientDocument>> => {
     logger.warn(`[somamcp/oauth] refused the client document at ${clientId}: ${reason}.`)
-    await records.clientDocuments.delete(clientId)
+    await records.clientDocuments.drop(clientId, askedAt)
     return Left(Errors.clientDocumentRefused(`The client's document can't be used: ${reason}.`))
   }
 

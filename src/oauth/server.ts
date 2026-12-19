@@ -582,7 +582,10 @@ export const createAuthorizationServer = (
     () => () => {},
     (every) =>
       every(60_000, () => {
-        store.cleanup().catch((error: unknown) => logger.error("[somamcp/oauth] store cleanup failed:", error))
+        // Inside the promise, so a custom store that throws is logged like one that rejects.
+        Promise.resolve()
+          .then(() => store.cleanup())
+          .catch((error: unknown) => logger.error("[somamcp/oauth] store cleanup failed:", error))
       }),
   )
 
