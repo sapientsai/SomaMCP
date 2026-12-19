@@ -20,6 +20,8 @@ The main entry, `somamcp`, uses web-standard APIs only, so it runs on Cloudflare
 - **Two-tier health** — public `/health` (minimal, for Docker/k8s probes) + protected `/health/detail` (full operational state)
 - **Protected artifacts** — `protected: true` on any artifact reuses the server's `authenticate` callback; dashboard and `/info` protected by default
 - **Method-aware protected routes** — `addRoute({ method, path, protected, handler })` for custom `POST`/`PUT`/etc. endpoints behind the same `authenticate` gate
+- **OAuth server** — `createAzureProvider` and `createOAuthProxyProvider` make the server its own OAuth 2.1 sign-in server, on Node or Workers; see [Auth Providers](#auth-providers)
+- **Auto-connect with Claude** — people in a Claude Team or Enterprise organization reach an MCP server with no sign-in screen; see [Auto-connect with Claude](#auto-connect-with-claude)
 - **Agent feedback tool** — `createFeedbackTool` posts agent-reported issues to GitHub or any webhook, with automatic credential/PII redaction
 - **HTTP dashboard** — auto-generated overview at `/dashboard` (protected)
 - **Pages inside the chat (MCP Apps)** — `createUiResource` serves a `ui://` page that clients supporting the extension draw in the conversation; see [Pages Inside the Chat](#pages-inside-the-chat-mcp-apps)
@@ -465,36 +467,7 @@ node -e 'crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true,
 2. Make the next key `signing`, and move the old one to `published`. Its public half is enough.
 3. Once the last token the old key signed has expired, an hour later by default, remove it.
 
-**Sign-in with no sign-in screen (Claude's auto-connect).** Claude can vouch for a person in a Claude Team or Enterprise organization, so they reach your MCP server without signing in ([Enterprise Managed Auth](https://claude.com/docs/connectors/building/enterprise-managed-auth)). Claude sends a signed statement of who they are, an identity assertion, and gets an access token for it. Everyone else signs in as before.
-
-```typescript
-const auth = createOAuthProxyProvider({
-  accessTokenClaims: async (user) => {
-    const person =
-      user.via === "assertion"
-        ? await directory.findByVerifiedEmail(String(user.claims.email ?? "").toLowerCase())
-        : await directory.find(String(user.claims.sub))
-    return person ? { claims: { roles: person.roles, sub: person.id } } : { refuse: "You have no account here." }
-  },
-  accessTokenKeys: JSON.parse(env.ACCESS_TOKEN_KEYS),
-  baseUrl: "https://auth.example.com",
-  clientIdDocuments: { allow: ["claude.ai"] },
-  identityAssertions: { trustedIssuers: [{ issuer: "https://identity.anthropic.com/issuers/<your organization's>" }] },
-  resources: ["https://gateway.example.com/mcp"],
-  // ...
-})
-```
-
-- **`accessTokenClaims` alone decides who gets in.** `acceptSignIn` and the Azure provider's tenant check need an id token, so they don't run here. A `{ refuse }` reaches Claude as `access_denied` with your reason, which the admin sees when they test the connection. The token carries only what you return, and you must return a `sub`: the same one the person's own sign-ins get.
-- **How to match a person.** For an assertion Claude's issuer made, match the whole `email`, ignoring case and keeping dots and plus tags, and not `sub`. For one from an identity provider, match `user.issuer` and `sub` together. Whoever runs an issuer can put any address in `email`, so trust it only for an address or domain you have verified.
-- **`trustedIssuers`** are exact strings. Claude's differ only in their path, so never shorten one. Set `audTenant` to check the assertion's `aud_tenant` when it has one, and `tenant` for an issuer that serves several tenants, whose own `tenant` claim must then match.
-- **It also needs** `accessTokenKeys`, `clientIdDocuments` and `resources`, and creating the server throws without them. With several `resources`, set `defaultResource` for a request that names none.
-- **The store must last, and be shared by every instance.** An assertion works once, and the store remembers which were used. With the memory store, a copied one works again after a restart, until it expires. A store of your own needs `add`, as one atomic operation. The disk store's needs hard links, which a few network file systems lack.
-- **The client signs for itself** with `private_key_jwt`. Claude does, from a second document of its own. A client whose document has that method must then use it for ordinary sign-ins too, and Claude does that as well. Its refresh tokens need the proof from then on: turn `identityAssertions` off, and it has to sign in again. A registered client can't use this grant.
-- **The token** lasts an hour at most, with no refresh token: Claude sends a new assertion. It is for a resource server that checks tokens by itself. It opens nothing on this server's own `/mcp`, and `revokeUser` doesn't reach it.
-- **Every refresh by a client with a document now reads that document,** from the store while it is fresh. While the client's host is down, the last copy serves for a day. If the host says the document is gone, the refresh is refused and the refresh token is kept.
-- **The whole exchange has 8 seconds,** your hook included, because Claude waits 10. After that the client gets `server_error`.
-- **Don't tie an MCP session to one access token** on the resource server: Claude can get a new token while it keeps its session. If you must, answer 404 when the tie breaks, so the client starts a new session. somamcp keeps no sessions.
+For Claude to reach such a server with no sign-in screen, see [Auto-connect with Claude](#auto-connect-with-claude).
 
 **The consent page** shows the app's registered name, the host the user returns to, the provider and the requested scopes. Anyone can register any name, so the page asks the user to approve only if they started from the return host, which is the verified part.
 
@@ -632,6 +605,55 @@ new_sqlite_classes = ["OAuthStoreObject"]
 `createMemoryStore` lives in one isolate, so on Workers it suits tests only: a sign-in that lands on another isolate is lost. On other runtimes, any `TokenStore` works whose `take` is one atomic operation: Redis `GETDEL`, Postgres `DELETE ... RETURNING`, DynamoDB `DeleteItem` returning the old item, or a Deno KV atomic check-and-delete.
 
 **A dropped refresh.** A refresh token works once, but for 60 seconds after a refresh the server gives the same answer again when the used token comes back from the same client, or from a request that names no client. A client whose connection dropped before the answer arrived still holds only the old token, so its retry gets the new tokens instead of a lost sign-in. The cost is single use for that window: whoever holds the used token gets the live ones, unless the user was revoked since. A repeat while the first refresh is still running is refused, so the provider is asked once. Set `refreshRetryWindow` to change the 60 seconds (floored to whole seconds), or to `0` to turn it off. Pass `ctx` to `server.fetch`, as above: the token endpoint hands its work to `ctx.waitUntil`, which Cloudflare honors for up to 30 seconds after a client disconnects, so a hang-up doesn't stop a refresh between taking the old token and keeping its answer. Without `ctx`, Cloudflare may cancel that work, and the user must sign in again. A Worker killed outright in that moment, by eviction or a CPU limit, still loses the sign-in ([#120](https://github.com/sapientsai/SomaMCP/issues/120)).
+
+### Auto-connect with Claude
+
+Claude can vouch for a person in a Claude Team or Enterprise organization, so they reach your MCP server without signing in ([Enterprise Managed Auth](https://claude.com/docs/connectors/building/enterprise-managed-auth)). Claude sends a signed statement of who they are, an identity assertion, and gets an access token for it. Everyone else signs in as before. It works on both `somamcp/node` and `somamcp/oauth`, and is off until you set `identityAssertions`.
+
+The MCP server it opens must check tokens by itself against your published keys: see "A gateway that checks tokens by itself" under [OAuth server](#oauth-server-somamcpnode), which also has the command that makes `ACCESS_TOKEN_KEYS`.
+
+```typescript
+const auth = createOAuthProxyProvider({
+  accessTokenClaims: async (user) => {
+    const person =
+      user.via === "assertion"
+        ? await directory.findByVerifiedEmail(String(user.claims.email ?? "").toLowerCase())
+        : await directory.find(String(user.claims.sub))
+    return person ? { claims: { roles: person.roles, sub: person.id } } : { refuse: "You have no account here." }
+  },
+  accessTokenKeys: JSON.parse(env.ACCESS_TOKEN_KEYS),
+  baseUrl: "https://auth.example.com",
+  clientIdDocuments: { allow: ["claude.ai"] },
+  identityAssertions: { trustedIssuers: [{ issuer: "https://identity.anthropic.com/issuers/<your organization's>" }] },
+  resources: ["https://gateway.example.com/mcp"],
+  // ...
+})
+```
+
+**Turn it on in Claude.** You need a Team or Enterprise plan, and to be an Owner. The MCP server must already name your sign-in server in its [protected resource metadata](https://modelcontextprotocol.io/specification/draft/basic/authorization). Claude's [help page](https://support.claude.com/en/articles/15537633-auto-connect-your-organization-s-apps-to-claude) has the details.
+
+1. [Add the MCP server as a custom connector for the organization](https://claude.com/docs/connectors/custom/add-unlisted#add-the-connector-for-the-organization), by its own URL: the one in `resources`, not the sign-in server's.
+2. Under **Organization settings > Connectors**, open it, click **Set up** next to **Auto-connect**, and choose **Claude-issued** under **Identity source**.
+3. Copy the issuer URL it shows into `trustedIssuers`, whole, and deploy. Every connector in your organization has the same one, and it isn't the organization's ID. Leave the tenant field empty unless you set `audTenant`.
+4. Click **Test connection**. A failure shows the step that failed and what your server answered, the hook's reason included.
+5. Choose which roles get the connector, and save.
+
+The server advertises auto-connect only once it trusts an issuer, and we haven't checked whether Claude shows step 2 before then. If it doesn't, copy the issuer from another connector's setup, or put your own `baseUrl` in `trustedIssuers` until you have it: the server then advertises auto-connect, and lets no one in through it.
+
+**Tested** with the real Claude on 2.20.0, on a Cloudflare Worker with a Claude-issued identity: the connection test passed, and so did a tool call in a chat. Auto-connect through a gateway, and with an identity provider such as Okta, hasn't been tried yet.
+
+Worth knowing:
+
+- **`accessTokenClaims` alone decides who gets in.** `acceptSignIn` and the Azure provider's tenant check need an id token, so they don't run here. A `{ refuse }` reaches Claude as `access_denied` with your reason, which the admin sees when they test the connection. The token carries only what you return, and you must return a `sub`: the same one the person's own sign-ins get.
+- **How to match a person.** For an assertion Claude's issuer made, match the whole `email`, ignoring case and keeping dots and plus tags, and not `sub`. For one from an identity provider, match `user.issuer` and `sub` together. Whoever runs an issuer can put any address in `email`, so trust it only for an address or domain you have verified.
+- **`trustedIssuers`** are exact strings. Claude's differ only in their path, so never shorten one. Set `audTenant` to check the assertion's `aud_tenant` when it has one, and `tenant` for an issuer that serves several tenants, whose own `tenant` claim must then match.
+- **It also needs** `accessTokenKeys`, `clientIdDocuments` and `resources`, and creating the server throws without them. With several `resources`, set `defaultResource` for a request that names none.
+- **The store must last, and be shared by every instance.** An assertion works once, and the store remembers which were used. With the memory store, a copied one works again after a restart, until it expires. A store of your own needs `add`, as one atomic operation. The disk store's needs hard links, which a few network file systems lack.
+- **The client signs for itself** with `private_key_jwt`. Claude does, from a second document of its own. A client whose document has that method must then use it for ordinary sign-ins too, and Claude does that as well. Its refresh tokens need the proof from then on: turn `identityAssertions` off, and it has to sign in again. A registered client can't use this grant.
+- **The token** lasts an hour at most, with no refresh token: Claude sends a new assertion. It is for a resource server that checks tokens by itself. It opens nothing on this server's own `/mcp`, and `revokeUser` doesn't reach it.
+- **Every refresh by a client with a document reads that document,** from the store while it is fresh. While the client's host is down, the last copy serves for a day. If the host says the document is gone, the refresh is refused and the refresh token is kept.
+- **The whole exchange has 8 seconds,** your hook included, because Claude waits 10. After that the client gets `server_error`.
+- **Don't tie an MCP session to one access token** on the resource server: Claude can get a new token while it keeps its session. If you must, answer 404 when the tie breaks, so the client starts a new session. somamcp keeps no sessions.
 
 ## Content-Array Tool Returns
 
