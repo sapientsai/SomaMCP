@@ -95,7 +95,7 @@ export const toWireError = (error: OAuthError): WireError => {
     case "AccessDenied":
       return wire("access_denied", error.reason)
     case "AssertionUnchecked":
-      return wire("server_error", "The server could not check a signature just now. Try again.", 503)
+      return wire("server_error", "The server could not check this request just now. Try again.", 503)
     case "InvalidGrant":
       return wire("invalid_grant", error.reason)
     case "InvalidTarget":

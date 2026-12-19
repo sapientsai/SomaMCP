@@ -157,6 +157,8 @@ export const createClientDocuments = (
     const grantTypes = document.grant_types ?? ["authorization_code"]
     if (!grantTypes.includes("authorization_code") || !(document.response_types ?? ["code"]).includes("code"))
       return Left("it doesn't use the authorization code grant")
+    if (methodOf(methods).contains("private_key_jwt") && document.jwks === undefined && document.jwks_uri === undefined)
+      return Left("it offers private_key_jwt and names no keys")
     if (document.jwks !== undefined && document.jwks_uri !== undefined) return Left("it has both jwks and jwks_uri")
     if (document.jwks?.keys.some((key) => "d" in key || "k" in key)) return Left("it holds a private key")
     if (Option(document.jwks_uri).exists((uri) => !takesKeysFrom(uri)))
@@ -246,7 +248,7 @@ export const createClientDocuments = (
       (problem) => Left(problem),
     )
 
-  return { find, methodOf, takesKeysFrom }
+  return { find, methodOf, refusal, takesKeysFrom }
 }
 
 /** The document as the rest of the server sees any client. */

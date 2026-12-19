@@ -1,9 +1,13 @@
 // The JWT bearer grant: a trusted issuer's word for who a user is, traded for an access token. Over HTTP,
 // as Claude sends it, with stand-ins for claude.ai, the issuer and the provider.
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
 import { exportJWK, generateKeyPair, importJWK, jwtVerify, SignJWT } from "jose"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 
-import { createServer } from "../../src/node/index.js"
+import { createDiskStore, createServer } from "../../src/node/index.js"
 import { createOAuthProxyProvider } from "../../src/node/oauth/index.js"
 import type { AccessTokenClaims, AccessTokenUser } from "../../src/oauth/accessClaims.js"
 import type { AccessTokenKey } from "../../src/oauth/keys.js"
@@ -301,6 +305,7 @@ describe("an identity assertion that is refused", () => {
     ["no sub", { sub: undefined }, "no sub"],
     ["an empty sub", { sub: "" }, "no sub"],
     ["no jti", { jti: undefined }, "no jti"],
+    ["no iat", { iat: undefined }, "no iat"],
     ["no exp", { exp: undefined }, "no exp"],
     ["an exp that has passed", { exp: 1 }, "expired"],
     ["an exp over an hour ahead", { exp: Math.floor(Date.now() / 1000) + 7200 }, "more than an hour"],
@@ -354,6 +359,21 @@ describe("an identity assertion that is refused", () => {
     const raced = await identity()
     const answers = await Promise.all(Array.from({ length: 8 }, () => exchange({}, { assertion: raced })))
     expect(answers.filter(({ status }) => status === 200)).toHaveLength(1)
+  })
+
+  it("was used before a restart, on the disk store", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "somamcp-assertions-"))
+    const open = () => createDiskStore({ directory })
+    const [first, second] = [open(), open()]
+    try {
+      const assertion = await identity()
+      expect((await setup({ store: first }).exchange({}, { assertion })).status).toBe(200)
+      first.close?.()
+      expect((await setup({ store: second }).exchange({}, { assertion })).said).toContain("it was already used")
+    } finally {
+      second.close?.()
+      await rm(directory, { force: true, recursive: true })
+    }
   })
 
   it("names another tenant, as aud_tenant or as the issuer's own tenant", async () => {
@@ -614,6 +634,42 @@ describe("the ordinary sign-in of a client whose document has private_key_jwt", 
     off.pages.set(CONFIDENTIAL, page ?? (() => json({}, 404)))
     expect((await off.post(refresh)).said).toContain("400 invalid_client")
     expect((await on.post({ ...refresh, ...(await proved()) })).status).toBe(200)
+  })
+
+  it("is refused once the server can't read documents at all, with or without a proof", async () => {
+    const store = createMemoryStore()
+    const on = setup({ store })
+    const issued = await on.post({ ...(await on.signIn(CONFIDENTIAL)), ...(await proved()) })
+    const used = { client_id: CONFIDENTIAL, grant_type: "refresh_token", refresh_token: issued.body.refresh_token }
+    const next = await on.post({ ...used, ...(await proved()) })
+    const live = { ...used, refresh_token: next.body.refresh_token }
+    const off = setup({ clientIdDocuments: undefined, identityAssertions: undefined, store })
+    // The live token, the used one inside its retry window, and each with no client or a proof nobody can check.
+    for (const request of [live, used, { ...live, client_id: undefined }, { ...live, ...(await proved()) }])
+      expect((await off.post(request)).said).toContain("400 invalid_client")
+    expect((await on.post({ ...live, ...(await proved()) })).status).toBe(200)
+  })
+
+  it("leaves a public client's refresh alone without identityAssertions: its host isn't asked", async () => {
+    const { fetched, pages, post, signIn } = setup({ identityAssertions: undefined })
+    vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] })
+    const issued = await post(await signIn(PUBLIC))
+    const asked = fetched.length
+    vi.setSystemTime(Date.now() + 2 * 3_600_000)
+    pages.set(PUBLIC, () => json({}, 403))
+    const refresh = { client_id: PUBLIC, grant_type: "refresh_token", refresh_token: issued.body.refresh_token }
+    expect((await post({ ...refresh, client_secret: "s" })).said).toContain("400 invalid_client")
+    expect((await post(refresh)).status).toBe(200)
+    expect(fetched).toHaveLength(asked)
+  })
+
+  it("is refused at the start when the document names no keys", async () => {
+    const { pages, send } = setup()
+    pages.set(CONFIDENTIAL, () =>
+      json({ client_id: CONFIDENTIAL, redirect_uris: [CALLBACK], token_endpoint_auth_method: "private_key_jwt" }),
+    )
+    const query = new URLSearchParams({ client_id: CONFIDENTIAL, redirect_uri: CALLBACK, response_type: "code" })
+    expect(await (await send(`/oauth/authorize?${query}`)).text()).toContain("names no keys")
   })
 
   it("uses the proof when the document offers none as well", async () => {

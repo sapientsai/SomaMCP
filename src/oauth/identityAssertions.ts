@@ -135,6 +135,8 @@ export const createAssertionGrant = (
   /** What only the verified claims can say. */
   const claimsProblem = ({ claims }: Assertion, clientId: string): Option<OAuthError> => {
     if (claims.client_id !== clientId) return Option(refuse("its client_id is not the client's"))
+    // jose checks its type when there is one, and only ID-JAG requires it.
+    if (claims.iat === undefined) return Option(refuse("it has no iat"))
     if (!isText(claims.sub)) return Option(refuse("it has no sub"))
     // A key-bound assertion, which this grant can't check the key of (ID-JAG §9.11).
     if ("cnf" in claims) return Option(refuse("it has a cnf, and this server can't check the key it names"))

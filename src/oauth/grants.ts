@@ -73,7 +73,18 @@ export type TokenResponse = {
 }
 
 /** A signed-in client and the one server its tokens are for. */
-type Holder = { readonly audience: string; readonly clientId: string }
+type Holder = {
+  readonly audience: string
+  readonly clientId: string
+  /** Whether the client proved who it is with its own key. Its refresh token then says so (`PROVED`). */
+  readonly proved: boolean
+}
+
+/**
+ * On a refresh token whose client proved who it is. Such a token is no use without the proof, even once the
+ * options that let this server read the client's document are gone.
+ */
+const PROVED = { client_auth: "private_key_jwt" } as const
 
 export type GrantSettings = {
   /** The caller's `acceptSignIn`, if there is one. Asked again on every refresh. */
@@ -111,6 +122,11 @@ const REVOKED = "This sign-in was revoked. Sign in again."
 
 /** Provider errors that say nothing about consent, so a refusal with one is not remembered. */
 const TRANSIENT = ["server_error", "temporarily_unavailable"]
+
+const hasCredentials = (request: TokenRequest): boolean =>
+  request.hasSecret === true || request.clientAssertion !== undefined
+
+const NO_CREDENTIALS = Errors.clientNotAuthenticated("The client does not authenticate here, so send no credentials.")
 
 type GrantedClaims = Extract<ClaimsOutcome, { _tag: "Granted" }>
 
@@ -152,7 +168,7 @@ export const createGrants = (
     )
 
   const grantFor = async (
-    { audience, clientId }: Holder,
+    { audience, clientId, proved }: Holder,
     tokens: UpstreamTokens,
     key: string,
     lifetime: number,
@@ -162,7 +178,7 @@ export const createGrants = (
     const issued = await signer.issue({
       audience,
       clientId,
-      extraClaims: extra.orUndefined(),
+      extraClaims: proved && use === "refresh" ? { ...extra.getOrElse(() => ({})), ...PROVED } : extra.orUndefined(),
       lifetime,
       scope: tokens.scope,
       use,
@@ -282,10 +298,7 @@ export const createGrants = (
       const method = clients.methodOf(document)
       if (method.isNone())
         return Left(Errors.clientNotAuthenticated("The client offers no authentication method this server supports."))
-      if (method.contains("none"))
-        return request.hasSecret === true || request.clientAssertion !== undefined
-          ? Left(Errors.clientNotAuthenticated("The client does not authenticate here, so send no credentials."))
-          : Right(Option(document))
+      if (method.contains("none")) return hasCredentials(request) ? Left(NO_CREDENTIALS) : Right(Option(document))
       if (request.hasSecret === true)
         return Left(Errors.clientNotAuthenticated("Send a client_assertion, and no client secret."))
       return Option(request.clientAssertion)
@@ -301,6 +314,13 @@ export const createGrants = (
       (found) => found.foldAsync<Either<OAuthError, Option<ClientDocument>>>((problem) => Left(problem), proved),
     )
   }
+
+  /**
+   * Whether a request that `authenticate` let through proved its client with a key. A client with a document
+   * may send a `client_assertion` only when it must, and it has been checked by now; any other client's is ignored.
+   */
+  const provedBy = (clientId: string, request: TokenRequest): boolean =>
+    request.clientAssertion !== undefined && clients.hasDocument(clientId)
 
   /** The JWT bearer grant, for a client that proved who it is with its own key, and no other. */
   const exchangeAssertion = async (
@@ -381,7 +401,8 @@ export const createGrants = (
         if (claimed._tag === "Spent") return Left(usedCode())
         return audienceOf(claimed.code, request).foldAsync<Either<OAuthError, TokenResponse>>(
           (problem) => Left(problem),
-          async (audience) => Right(await issueFor(claimed.code, audience, claims)),
+          async (audience) =>
+            Right(await issueFor(claimed.code, audience, claims, provedBy(claimed.code.clientId, request))),
         )
       },
     )
@@ -390,10 +411,11 @@ export const createGrants = (
     issued: AuthorizationCode,
     audience: string,
     claims: GrantedClaims,
+    proved: boolean,
   ): Promise<TokenResponse> => {
     const key = randomToken()
     await keepUpstream(key, issued.upstreamTokens)
-    const pair = await issuePair({ audience, clientId: issued.clientId }, issued.upstreamTokens, key, claims)
+    const pair = await issuePair({ audience, clientId: issued.clientId, proved }, issued.upstreamTokens, key, claims)
     await keepClient(issued.clientId)
     return pair
   }
@@ -404,7 +426,7 @@ export const createGrants = (
    * through: refusing it would sign out every user of a server that adds `openid` later.
    */
   const refusal = (
-    { audience, clientId }: Holder,
+    { audience, clientId }: Omit<Holder, "proved">,
     tokens: UpstreamTokens,
   ): Promise<Either<OAuthError, Option<string>>> =>
     settings.acceptSignIn
@@ -505,19 +527,19 @@ export const createGrants = (
 
   const rotate = async (
     grant: TokenGrant,
-    audience: string,
+    holder: Holder,
     scope: Option<string>,
     widened: Option<string>,
   ): Promise<Either<OAuthError, TokenResponse>> => {
     return (await records.upstream.find(grant.upstreamTokenKey)).foldAsync<Either<OAuthError, TokenResponse>>(
       () => Left(Errors.invalidGrant("The sign-in behind this refresh token has expired.")),
-      (current) => rotateFrom(grant, audience, current, scope, widened),
+      (current) => rotateFrom(grant, holder, current, scope, widened),
     )
   }
 
   const rotateFrom = async (
     grant: TokenGrant,
-    audience: string,
+    holder: Holder,
     current: UpstreamTokens,
     scope: Option<string>,
     widened: Option<string>,
@@ -543,7 +565,6 @@ export const createGrants = (
             .orUndefined(),
           scope: fresh.scope.length > 0 ? fresh.scope : current.scope,
         }
-        const holder = { audience, clientId: grant.clientId }
         return (await refusal(holder, tokens)).foldAsync<Either<OAuthError, TokenResponse>>(
           async (failed) => {
             await keepRotated(grant.upstreamTokenKey, current, tokens)
@@ -552,7 +573,7 @@ export const createGrants = (
           (refused) =>
             refused.foldAsync<Either<OAuthError, TokenResponse>>(
               async () =>
-                (await claimsFor({ clientId: grant.clientId, resource: audience, tokens })).foldAsync<
+                (await claimsFor({ clientId: grant.clientId, resource: holder.audience, tokens })).foldAsync<
                   Either<OAuthError, TokenResponse>
                 >(
                   async (failed) => {
@@ -622,6 +643,36 @@ export const createGrants = (
   /** Whether a refresh that failed this way may be tried again with the same token. */
   const retryable = (error: OAuthError): boolean => error._tag !== "SignInRefused"
 
+  /**
+   * Whether the request may use a refresh token issued to `clientId`, as `authenticate` checks it. Its document
+   * is read only when the answer can turn on it, so without `identityAssertions` a public client's refresh
+   * asks nothing of the client's host.
+   */
+  const mayRefresh = async (
+    clientId: string,
+    proved: boolean,
+    request: TokenRequest,
+  ): Promise<Either<OAuthError, void>> => {
+    if (!proved && assertions.isNone())
+      return clients
+        .refusal(clientId)
+        .orElse(() => Option(NO_CREDENTIALS).filter(() => hasCredentials(request) && clients.hasDocument(clientId)))
+        .fold<Either<OAuthError, void>>(
+          () => Right(undefined),
+          (problem) => Left(problem),
+        )
+    return (await authenticate(clientId, request)).flatMap((document) =>
+      document.fold<Either<OAuthError, void>>(
+        // No document to go by, since `clientIdDocuments` was unset, so no way to check a proof either.
+        () =>
+          proved
+            ? Left(Errors.clientNotAuthenticated("This server can no longer check who this client is. Sign in again."))
+            : Right(undefined),
+        () => Right(undefined),
+      ),
+    )
+  }
+
   const refresh = async (request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
     return (await signer.verify(request.refreshToken ?? ""))
       .filterOrElse(usableAs("refresh"), () => "an access token")
@@ -630,8 +681,10 @@ export const createGrants = (
         // The token is signed, so its `aud` says which server the sign-in is for. Checked before
         // the token is taken, so a request that names another server spends nothing.
         // So does the client it was issued to, whatever client the request names: that one must prove who it is.
-        async ({ aud, client_id, jti }) =>
-          (await authenticate(client_id, request)).foldAsync<Either<OAuthError, TokenResponse>>(
+        async ({ aud, client_auth, client_id, jti }) =>
+          (await mayRefresh(client_id, client_auth === PROVED.client_auth, request)).foldAsync<
+            Either<OAuthError, TokenResponse>
+          >(
             // Nothing is spent: a client put back on the list, or whose document is back, can go on.
             (problem) => Left(problem),
             () => refreshFor(aud, jti, request),
@@ -713,7 +766,7 @@ export const createGrants = (
     const outcome = await Try.fromPromise(
       rotate(
         grant,
-        audience,
+        { audience, clientId: grant.clientId, proved: provedBy(grant.clientId, request) },
         // RFC 6749 §6: never more than was granted. openid and offline_access may be asked again.
         // Compared by the provider's scopeKey, but what goes upstream is always the grant's own spelling.
         requested

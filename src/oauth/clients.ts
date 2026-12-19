@@ -315,6 +315,9 @@ export const createClientRegistry = (
       client.redirectUris.includes(uri) ||
       (documentsFor(client.clientId).isSome() &&
         client.redirectUris.some((registered) => isLoopbackTwin(registered, uri))),
+    /** Why a client known by a document is refused whatever the document says, if it is. Fetches nothing. */
+    refusal: (clientId: string): Option<OAuthError> =>
+      documentsFor(clientId).flatMap((known) => known.refusal(clientId)),
     /** How `document`'s client proves who it is here. Always some for a document `documentOf` gave. */
     methodOf: (document: ClientDocument) => documents.flatMap((known) => known.methodOf(document.authMethods)),
     register,
