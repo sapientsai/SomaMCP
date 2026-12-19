@@ -354,6 +354,17 @@ describe("accessTokenClaims", () => {
     ["returns claims that aren't an object", () => ({ claims: ["admin"] })],
     ["returns a refusal that isn't a string", () => ({ claims: {}, refuse: true })],
     ["returns a value JSON can't hold", () => ({ claims: { big: 1n } })],
+    ["returns claims that write themselves as null", () => ({ claims: { toJSON: () => null } })],
+    ["returns claims that write themselves as a list", () => ({ claims: { toJSON: () => ["admin"] } })],
+    ["returns claims that write a reserved name", () => ({ claims: { toJSON: () => ({ aud: "x" }) } })],
+    [
+      "returns an answer that throws when read",
+      () => ({
+        get claims() {
+          throw new Error("down")
+        },
+      }),
+    ],
   ]
 
   it.each(BAD_ANSWERS)("issues nothing when it %s, and the same code works once it's fixed", async (_name, bad) => {
@@ -413,6 +424,31 @@ describe("accessTokenClaims", () => {
     expect(hook).not.toHaveBeenCalled()
   })
 
+  it("isn't asked on a refresh that acceptSignIn refuses", async () => {
+    const refuse = { now: false }
+    const hook = vi.fn(() => ({ claims: {} }))
+    const { clientId, provider, server, tokens } = await signedIn({
+      acceptSignIn: () => (refuse.now ? "Not on the list." : undefined),
+      accessTokenClaims: hook,
+    })
+    refuse.now = true
+    provider.queue(answer(ADA, 2))
+    expect(wire(await refresh(server, clientId, tokens.refresh_token)).description).toBe("Not on the list.")
+    expect(hook).toHaveBeenCalledTimes(1)
+  })
+
+  it("answers two redemptions of one code at once with one pair of tokens", async () => {
+    const { provider, server } = setup({
+      accessTokenClaims: () => new Promise((done) => setTimeout(() => done({ claims: {} }), 5)),
+    })
+    const { client_id: clientId } = await register(server)
+    provider.queue(answer(ADA))
+    const { code, verifier } = await signIn(server, clientId)
+    const redeem = () => server.token({ clientId, code, codeVerifier: verifier, grantType: "authorization_code" })
+    const both = await Promise.all([redeem(), redeem()])
+    expect(both.map((result) => result.isRight()).sort()).toEqual([false, true])
+  })
+
   it("ends the session when it refuses on a refresh", async () => {
     const refuse = { now: false }
     const { clientId, provider, server, tokens } = await signedIn({
@@ -426,6 +462,22 @@ describe("accessTokenClaims", () => {
     })
     refuse.now = false
     expect(wire(await refresh(server, clientId, tokens.refresh_token)).description).toContain("already used")
+  })
+
+  it("leaves no gap for a revocation made while acceptSignIn was answering, with or without keys", async () => {
+    for (const accessTokenKeys of [{ signing: ec }, undefined]) {
+      const during: { revoke?: () => Promise<void> } = {}
+      const { clientId, provider, server, tokens } = await signedIn({
+        acceptSignIn: async () => {
+          await during.revoke?.()
+          return undefined
+        },
+        accessTokenKeys,
+      })
+      during.revoke = () => server.revokeUser("sub-1")
+      provider.queue(() => new Promise((done) => setTimeout(() => done(answer(ADA, 2)), 5)))
+      expect(wire(await refresh(server, clientId, tokens.refresh_token)).description).toContain("revoked")
+    }
   })
 
   it("can't outrun a revocation made while it was answering", async () => {
@@ -531,6 +583,33 @@ describe("publicJwks, and the keys it refuses", () => {
       }
     })()
     for (const secret of [ec.d, rsa.d, "c2VjcmV0"]) expect(message).not.toContain(String(secret))
+  })
+})
+
+describe("a private key whose parts don't belong together", () => {
+  it.each<[string, () => AccessTokenKey]>([
+    ["another key's private part", () => ({ ...ec, d: ecNext.d })],
+    ["a point off the curve", () => ({ ...ec, y: ecNext.y })],
+    ["another RSA key's modulus", () => ({ ...rsa, n: String(rsa.n).replace(/^./, (c) => (c === "v" ? "w" : "v")) })],
+  ])("issues nothing for %s, and spends neither code nor refresh token", async (_name, broken) => {
+    const store = createMemoryStore()
+    const good = await signedIn({ store })
+    good.provider.queue(answer(ADA))
+    const { code, verifier } = await signIn(good.server, good.clientId)
+
+    const { error, provider, server } = setup({ accessTokenKeys: { signing: broken() }, store })
+    const redeemAt = (at: TestServer) =>
+      at.token({ clientId: good.clientId, code, codeVerifier: verifier, grantType: "authorization_code" })
+    expect(wire(await redeemAt(server))).toMatchObject({ code: "server_error", status: 503 })
+    expect(wire(await refresh(server, good.clientId, good.tokens.refresh_token)).code).toBe("server_error")
+    expect(provider.requests).toHaveLength(0)
+    const logged = JSON.stringify(error.mock.calls)
+    expect(logged).toContain("the signing key in accessTokenKeys doesn't work")
+    for (const secret of [ec.d, ecNext.d, rsa.d]) expect(logged).not.toContain(String(secret))
+
+    expect((await redeemAt(good.server)).isRight()).toBe(true)
+    good.provider.queue(answer(ADA, 3))
+    expect((await refresh(good.server, good.clientId, good.tokens.refresh_token)).isRight()).toBe(true)
   })
 })
 

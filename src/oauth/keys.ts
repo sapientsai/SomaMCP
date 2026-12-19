@@ -134,6 +134,8 @@ export type KeySet = {
   readonly alg: Algorithm
   readonly jwks: Jwks
   readonly kid: string
+  /** Why the signing key can't make a signature its published half accepts, if it can't. Asked once. */
+  readonly problem: () => Promise<Option<string>>
   readonly sign: (input: string) => Promise<string>
   /** Whether the key named `kid` made `signature`, under that key's own algorithm: never the one a token names. */
   readonly verify: (kid: string, alg: unknown, input: string, signature: string) => Promise<boolean>
@@ -145,8 +147,8 @@ export const createKeySet = (keys: AccessTokenKeys): KeySet => {
   const { signing } = keys
   const kind = KINDS[signing.alg]
 
-  const once = (make: () => Promise<CryptoKey>): (() => Promise<CryptoKey>) => {
-    const made = Ref(Option.none<Promise<CryptoKey>>())
+  const once = <A>(make: () => Promise<A>): (() => Promise<A>) => {
+    const made = Ref(Option.none<Promise<A>>())
     return () =>
       made.get().getOrElse(() => {
         const key = make()
@@ -172,25 +174,39 @@ export const createKeySet = (keys: AccessTokenKeys): KeySet => {
     }),
   )
 
+  const sign = async (input: string): Promise<string> =>
+    toBase64Url(new Uint8Array(await crypto.subtle.sign(kind.signature, await signingKey(), utf8(input))))
+
+  const verify: KeySet["verify"] = (kid, alg, input, signature) =>
+    verifiers
+      .get(kid)
+      .filter((verifier) => verifier.alg === alg)
+      .fold(
+        () => Promise.resolve(false),
+        async (verifier) =>
+          Try(() => fromBase64Url(signature)).fold(
+            () => Promise.resolve(false),
+            async (bytes) =>
+              crypto.subtle.verify(KINDS[verifier.alg].signature, await verifier.key(), bytes, utf8(input)),
+          ),
+      )
+
+  // Its shape was checked when the server was created. Whether its parts belong together takes crypto,
+  // which workerd allows only in a request.
+  const problem = once(async () =>
+    (await Try.fromPromise(sign("probe").then((made) => verify(signing.kid, signing.alg, "probe", made)))).fold(
+      (error) => Option(`it can't be used (${error.name})`),
+      (matches) => (matches ? Option.none<string>() : Option("its private and public parts don't match")),
+    ),
+  )
+
   return {
     alg: signing.alg,
     jwks,
     kid: signing.kid,
-    sign: async (input) =>
-      toBase64Url(new Uint8Array(await crypto.subtle.sign(kind.signature, await signingKey(), utf8(input)))),
-    verify: (kid, alg, input, signature) =>
-      verifiers
-        .get(kid)
-        .filter((verifier) => verifier.alg === alg)
-        .fold(
-          () => Promise.resolve(false),
-          async (verifier) =>
-            Try(() => fromBase64Url(signature)).fold(
-              () => Promise.resolve(false),
-              async (bytes) =>
-                crypto.subtle.verify(KINDS[verifier.alg].signature, await verifier.key(), bytes, utf8(input)),
-            ),
-        ),
+    problem,
+    sign,
+    verify,
   }
 }
 

@@ -47,6 +47,8 @@ export type TokenToIssue = {
 
 export type JwtSigner = {
   issue: (token: TokenToIssue) => Promise<{ jti: string; token: string }>
+  /** Why `keys` can't sign, if they can't. */
+  problem: () => Promise<Option<string>>
   /**
    * The claims of a token this server issued and that has not expired, or why not. Its `aud` is one
    * the server issues, which may be another MCP server's: the caller checks it is the one it expects.
@@ -187,5 +189,11 @@ export const createJwtSigner = (
     )
   }
 
-  return { issue, verify }
+  const problem = (): Promise<Option<string>> =>
+    keys.fold(
+      () => Promise.resolve(Option.none<string>()),
+      (set) => set.problem(),
+    )
+
+  return { issue, problem, verify }
 }

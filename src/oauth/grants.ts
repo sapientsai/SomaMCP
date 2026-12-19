@@ -640,10 +640,18 @@ export const createGrants = (
     )
   }
 
-  const token = (request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
+  const token = async (request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
+    // Before anything is spent: a key that can't sign would otherwise cost each sign-in its code.
+    const unusable = await signer.problem()
+    if (unusable.isSome()) {
+      logger.error(
+        `[somamcp/oauth] nothing was issued: the signing key in accessTokenKeys doesn't work: ${unusable.getOrElse(() => "")}.`,
+      )
+      return Left(Errors.stepFailed())
+    }
     if (request.grantType === "authorization_code") return redeemCode(request)
     if (request.grantType === "refresh_token") return refresh(request)
-    return Promise.resolve(Left(Errors.unsupportedGrantType(request.grantType)))
+    return Left(Errors.unsupportedGrantType(request.grantType))
   }
 
   /** The upstream tokens behind one of the server's access tokens, if it is valid, current, and for an `aud` `accepts`. */

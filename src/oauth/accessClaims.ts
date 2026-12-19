@@ -59,6 +59,9 @@ export type ClaimsSource = (signIn: {
   tokens: UpstreamTokens
 }) => Promise<Either<OAuthError, ClaimsOutcome>>
 
+const isPlain = (value: unknown): value is Claims =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+
 const isText = (value: unknown): value is string => typeof value === "string" && value !== ""
 
 /** The answer as the token will hold it, or what is wrong with it. Never includes a claim's value. */
@@ -69,12 +72,13 @@ const readAnswer = (answer: unknown): Either<string, AccessTokenAnswer> => {
     return typeof refuse === "string"
       ? Right({ refuse })
       : Left("its refusal is not a string, which the client is shown")
-  if (typeof claims !== "object" || claims === null || Array.isArray(claims))
-    return Left("it returned neither claims nor a refusal")
+  if (!isPlain(claims)) return Left("it returned neither claims nor a refusal")
   // Through JSON now, so a value JSON can't hold fails here and not once the code is spent.
-  return Try(() => JSON.parse(JSON.stringify(claims)) as Claims)
+  return Try(() => JSON.parse(JSON.stringify(claims)) as unknown)
     .toEither("its claims can't be written as JSON")
     .flatMap((written) => {
+      // A `toJSON` of its own can turn it into anything.
+      if (!isPlain(written)) return Left("it returned neither claims nor a refusal")
       const reserved = Object.keys(written).filter((name) => RESERVED.contains(name))
       if (reserved.length > 0) return Left(`it returned ${reserved.join(", ")}, which the server sets itself`)
       if (written.sub !== undefined && !isText(written.sub)) return Left("its sub is not a non-empty string")
@@ -124,15 +128,18 @@ export const createClaimsSource = (
         return Promise.resolve(withSubject(copied, known, copied))
       },
       async (ask) =>
-        // Inside `then`, so a hook that throws is handled as one that rejects.
+        // Inside `then`, so a hook that throws is handled as one that rejects, and so is an answer that
+        // throws when it is read, such as from a getter.
         (
           await Try.fromPromise(
-            Promise.resolve().then(() => ask({ claims: identity, clientId, resource, tokens, via: "sign-in" })),
+            Promise.resolve()
+              .then(() => ask({ claims: identity, clientId, resource, tokens, via: "sign-in" }))
+              .then(readAnswer),
           )
         ).fold(
           (error) => failed(error),
           (answer) =>
-            readAnswer(answer).fold(
+            answer.fold(
               (problem) => failed(problem),
               (usable) =>
                 "refuse" in usable

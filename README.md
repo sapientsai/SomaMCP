@@ -445,7 +445,7 @@ Make an ES256 key with this, and keep what it prints in a secret:
 node -e 'crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]).then(async ({ privateKey }) => { const { crv, d, kty, x, y } = await crypto.subtle.exportKey("jwk", privateKey); console.log(JSON.stringify({ signing: { alg: "ES256", crv, d, kid: crypto.randomUUID(), kty, x, y } })) })'
 ```
 
-- **The keys** are JWKs, each with its own `kid` and an `alg` of `ES256` or `RS256` (an RSA key of 2048 bits or more). `signing` is a whole private key. The server throws at creation on a key it can't use.
+- **The keys** are JWKs, each with its own `kid` and an `alg` of `ES256` or `RS256` (an RSA key of 2048 bits or more). `signing` is a whole private key. The server throws at creation on a key of the wrong shape. A private key whose parts don't belong together is found at the first token request: the client gets `server_error`, the log says why, and no code or refresh token is used up.
 - **The JWKS** is at `/.well-known/jwks.json`, and the sign-in server's metadata names it in `jwks_uri`. A gateway that takes its keys in its own config can have them printed, without a running server, by `publicJwks`:
 
   ```bash
@@ -457,7 +457,7 @@ node -e 'crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true,
 - **`accessTokenClaims`** decides what the token says about its user, such as roles from your own directory. The token carries exactly what it returns, and the `claims` setting isn't used. Without a `sub` from it, the token gets the id token's `subjectClaim` (`oid` on Azure). It also works without `accessTokenKeys`.
 - **It runs when a code is redeemed and on every refresh,** so a changed role takes effect then. A refusal is `invalid_grant` and ends the sign-in. If it throws, the client gets `server_error` and can try again with the same code or refresh token. Returning a name the server sets itself (`aud`, `client_id`, `exp`, `iat`, `iss`, `jti`, `nbf`, `scope`, `token_use`) counts as a failure. Give it a timeout.
 - **Something must name the user.** Without `openid` in `scopes` or an `accessTokenClaims`, creating the server throws. A session from before `openid` was added has no id token, so unless the hook gives a `sub`, its next refresh ends it.
-- **A gateway doesn't ask this server about a token,** so `revokeUser` and a lost role only count once the token expires. These tokens last an hour at most; set `lifetimes.accessTokenMax` (in seconds) for less. If the provider gives no refresh token, people sign in again that often, so keep `offline_access` in `scopes` where the provider wants it.
+- **A gateway doesn't ask this server about a token,** so `revokeUser` and a lost role only count once the token expires. `revokeUser` takes the id token's `subjectClaim`, as before, not a `sub` your hook put in the token. These tokens last an hour at most; set `lifetimes.accessTokenMax` (in seconds) for less. If the provider gives no refresh token, people sign in again that often, so keep `offline_access` in `scopes` where the provider wants it.
 
 **Changing the key** takes three deploys, because a gateway may fetch the JWKS only every so often, and refuse a key it hasn't seen:
 

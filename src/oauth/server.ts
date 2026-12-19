@@ -76,7 +76,7 @@ export type Lifetimes = {
  *   check them by itself. They follow RFC 9068: `typ` is `at+jwt`, `scope` one string, and `sub` the
  *   user, from `accessTokenClaims` or else the id token's `subjectClaim`. Refresh tokens stay HS256, so
  *   `jwtSigningKey` is still needed, and access tokens already issued keep working. Creating the server
- *   throws on a key it can't use, or when `scopes` lack `openid` and there is no `accessTokenClaims`,
+ *   throws on a key of the wrong shape, or when `scopes` lack `openid` and there is no `accessTokenClaims`,
  *   because nothing could name the user. Unset, every token is HS256.
  * - `afterSignIn` — a step between the sign-in and the client's code, such as connecting another
  *   account. It runs once `acceptSignIn` lets the account in, and gets who signed in and what for
