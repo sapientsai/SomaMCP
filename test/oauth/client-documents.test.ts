@@ -678,7 +678,7 @@ describe("a document client FastMCP stored", () => {
 })
 
 describe("two fetches of one document at the same moment", () => {
-  const overlapping = async (slow: () => Response) => {
+  const overlapping = async (slow: () => Response, fast: () => Response) => {
     vi.useFakeTimers({ now: new Date("2026-12-19T00:00:00Z"), toFake: ["Date"] })
     const { pages, server, store } = setup()
     const asked = Promise.withResolvers<void>()
@@ -690,8 +690,8 @@ describe("two fetches of one document at the same moment", () => {
     const first = begin(server, ID)
     await asked.promise
     vi.setSystemTime(Date.now() + 100)
-    pages.set(ID, () => json({ ...CLAUDE, client_name: "New" }))
-    expect((await begin(server, ID)).isRight()).toBe(true)
+    pages.set(ID, fast)
+    await begin(server, ID)
     vi.setSystemTime(Date.now() + 100)
     answer.resolve(slow())
     await first
@@ -702,6 +702,15 @@ describe("two fetches of one document at the same moment", () => {
     ["an older document", () => json({ ...CLAUDE, client_name: "Old" })],
     ["a 404", () => json({}, 404)],
   ])("keep what the later one brought when the earlier one ends last, with %s", async (_name, slow) => {
-    expect(await overlapping(slow)).toBe("New")
+    expect(await overlapping(slow, () => json({ ...CLAUDE, client_name: "New" }))).toBe("New")
+  })
+
+  it("keep nothing when the later one was told that the document is gone", async () => {
+    expect(
+      await overlapping(
+        () => json(CLAUDE),
+        () => json({}, 404),
+      ),
+    ).toBeUndefined()
   })
 })

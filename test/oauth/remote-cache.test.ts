@@ -100,6 +100,17 @@ describe("two answers for one URL", () => {
     await earlier.answer
     expect((await cache.load(URL_, { read })).orUndefined()).toBe("new")
   })
+
+  it("keep nothing when the later fetch was told that the answer is gone", async () => {
+    const { asked, cache, start } = setup()
+    const [earlier, later] = [await start(), await start()]
+    later.respond(gone())
+    expect(await later.answer).toEqual(UNCHECKED)
+    earlier.respond(Response.json({ keys: "old" }))
+    await earlier.answer
+    expect(await cache.load(URL_, { read })).toEqual(UNCHECKED)
+    expect(asked).toHaveLength(2)
+  })
 })
 
 describe("a host that says its answer is gone", () => {

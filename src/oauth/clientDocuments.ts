@@ -228,7 +228,7 @@ export const createClientDocuments = (
     askedAt: Date,
   ): Promise<Either<OAuthError, ClientDocument>> => {
     logger.warn(`[somamcp/oauth] refused the client document at ${clientId}: ${reason}.`)
-    await records.clientDocuments.drop(clientId, askedAt)
+    await records.clientDocuments.drop(clientId, askedAt, FRESH.least)
     return Left(Errors.clientDocumentRefused(`The client's document can't be used: ${reason}.`))
   }
 

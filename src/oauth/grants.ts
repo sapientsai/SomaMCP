@@ -113,7 +113,10 @@ export type GrantSettings = {
 /** Claude waits 10 seconds for an answer, so the whole exchange, `accessTokenClaims` included, gets less. */
 const EXCHANGE_MS = 8_000
 
-/** In seconds: how long a refresh that never ended, as in a killed process, still reads as running. */
+/**
+ * In seconds: how long a refresh that never ended, as in a killed process, still reads as running. Longer than
+ * two requests to the provider take, at 10 seconds each, with the caller's checks.
+ */
 const IN_FLIGHT = 60
 
 /** How long a refused widening is not asked again: a day, so consent given later still lands. */
@@ -405,7 +408,7 @@ export const createGrants = (
       () => Left(invalidCode()),
       async (claimed) => {
         if (claimed._tag === "Spent") {
-          await records.codes.spend(code, claimed.expiresAt)
+          await records.codes.respend(code, claimed.expiresAt)
           return Left(usedCode())
         }
         // A store that fails before the client has its tokens must not cost it the sign-in.
@@ -752,7 +755,7 @@ export const createGrants = (
   /** Why a refresh token that isn't there can't be used: a refresh with it is still running, or it is spent. */
   const missing = async (jti: string, request: TokenRequest): Promise<OAuthError> =>
     (await records.refreshing.find(jti))
-      .filter((clientId) => isFrom(clientId, request))
+      .filter(({ clientId, state }) => state === "running" && isFrom(clientId, request))
       .fold(
         () => usedRefresh(),
         () => Errors.refreshInFlight(),
@@ -787,21 +790,31 @@ export const createGrants = (
       async (live) => {
         if (!isFrom(live.clientId, request))
           return Left(Errors.invalidGrant("The refresh token was issued to another client."))
-        await records.refreshing.save(jti, live.clientId, IN_FLIGHT)
+        const noted = await records.refreshing.propose(jti, live.clientId, IN_FLIGHT)
         return (await records.grants.take(jti)).foldAsync<Either<OAuthError, TokenResponse>>(
           () => answerAgain(jti, request),
-          (grant) => refreshGrant(grant, audience, request).finally(() => settled(jti)),
+          async (grant) => {
+            // Left by an earlier refresh that failed, the note could lapse before this one is done.
+            if (!noted) await noteRunning(grant)
+            return refreshGrant(grant, audience, request)
+          },
         )
       },
     )
 
-  /** By now the answer is kept, or the token is back, or neither, and it is spent. */
-  const settled = async (jti: string): Promise<void> =>
-    (await Try.fromPromise(records.refreshing.delete(jti))).fold(
-      (error) =>
-        logger.error("[somamcp/oauth] a refresh that is done still reads as running, for a minute at most:", error),
-      () => undefined,
-    )
+  /** Neither note fails a refresh: at worst a request sent again meanwhile is told the wrong one of the two. */
+  const unnoted = (error: unknown): void =>
+    logger.error("[somamcp/oauth] could not note how a refresh stands, for a request sent again:", error)
+
+  const noteRunning = ({ clientId, jti }: TokenGrant): Promise<void> =>
+    records.refreshing.start(jti, clientId, IN_FLIGHT).catch(unnoted)
+
+  /**
+   * For a refresh token that is spent, once any answer is kept. Not for one that was put back: a request that
+   * found it gone may be about to ask why.
+   */
+  const noteDone = ({ clientId, jti }: TokenGrant): Promise<void> =>
+    records.refreshing.end(jti, clientId, IN_FLIGHT).catch(unnoted)
 
   /**
    * A used refresh token sent again within the window: the same answer, to the same client, while
@@ -865,9 +878,12 @@ export const createGrants = (
       (error) => putBack().then(() => Promise.reject(error)),
       async (result) => {
         await result.fold(
-          (error) => (retryable(error) ? putBack() : Promise.resolve()),
+          (error) => (retryable(error) ? putBack() : noteDone(grant)),
           (response) =>
-            Promise.all([keepAnswer(grant.jti, grant.clientId, response), keepClient(grant.clientId)]).then(() => {}),
+            Promise.all([
+              keepAnswer(grant.jti, grant.clientId, response).then(() => noteDone(grant)),
+              keepClient(grant.clientId),
+            ]).then(() => {}),
         )
         return result
       },
