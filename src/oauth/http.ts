@@ -241,14 +241,15 @@ export const createOAuthRoutes = (
               const issued = await keptAlive(
                 c,
                 server.token({
+                  assertion: field("assertion").orUndefined(),
+                  clientAssertion: field("client_assertion")
+                    .map((assertion) => ({ assertion, type: form.get("client_assertion_type") ?? "" }))
+                    .orUndefined(),
                   clientId: basic.map((b) => b.id).getOrElse(() => form.get("client_id") ?? ""),
                   code: field("code").orUndefined(),
                   codeVerifier: field("code_verifier").orUndefined(),
                   grantType: form.get("grant_type") ?? "",
-                  hasCredentials:
-                    basic.exists((b) => b.secret !== "") ||
-                    field("client_secret").isSome() ||
-                    field("client_assertion").isSome(),
+                  hasSecret: basic.exists((b) => b.secret !== "") || field("client_secret").isSome(),
                   refreshToken: field("refresh_token").orUndefined(),
                   resource: resourcesIn(form),
                   scope: field("scope").orUndefined(),

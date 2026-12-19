@@ -6,7 +6,7 @@ import { z } from "zod"
 import type { Logger } from "../types/server.js"
 import { clientFrom, type createClientDocuments, namesDocument } from "./clientDocuments.js"
 import { OAuthError } from "./errors.js"
-import type { Records, RegisteredClient } from "./records.js"
+import type { ClientDocument, Records, RegisteredClient } from "./records.js"
 import { randomHex, randomToken } from "./secrets.js"
 
 /** With no patterns configured, only loopback redirect URIs, for native clients (RFC 8252 §7.3). */
@@ -271,7 +271,11 @@ export const createClientRegistry = (
       client_secret_expires_at: 0,
       grant_types: request.grant_types ?? ["authorization_code", "refresh_token"],
       response_types: request.response_types ?? ["code"],
-      token_endpoint_auth_method: request.token_endpoint_auth_method ?? "client_secret_basic",
+      // A registered client's keys are never fetched, so it can't have the method that needs them.
+      token_endpoint_auth_method:
+        request.token_endpoint_auth_method === "private_key_jwt"
+          ? "none"
+          : (request.token_endpoint_auth_method ?? "client_secret_basic"),
     })
   }
 
@@ -298,6 +302,12 @@ export const createClientRegistry = (
     /** Whether the server's patterns allow `uri` now: a client registered under looser ones may not use it. */
     allows: (uri: string): boolean => isAllowedRedirectUri(uri, patterns),
     find,
+    /** The document of a client known by one, or none for any other client. */
+    documentOf: (clientId: string): Promise<Option<Either<OAuthError, ClientDocument>>> =>
+      documentsFor(clientId).foldAsync(
+        () => Promise.resolve(Option.none<Either<OAuthError, ClientDocument>>()),
+        async (known) => Option(await known.find(clientId)),
+      ),
     /** Whether `clientId` is the URL of a document, and the server takes them. */
     hasDocument: (clientId: string): boolean => documentsFor(clientId).isSome(),
     /** Whether `client` registered `uri`, or lists it in its document. */
@@ -305,9 +315,11 @@ export const createClientRegistry = (
       client.redirectUris.includes(uri) ||
       (documentsFor(client.clientId).isSome() &&
         client.redirectUris.some((registered) => isLoopbackTwin(registered, uri))),
-    /** Why a client known by a document may no longer use what it holds, if it may not. Fetches nothing. */
+    /** Why a client known by a document is refused whatever the document says, if it is. Fetches nothing. */
     refusal: (clientId: string): Option<OAuthError> =>
       documentsFor(clientId).flatMap((known) => known.refusal(clientId)),
+    /** How `document`'s client proves who it is here. Always some for a document `documentOf` gave. */
+    methodOf: (document: ClientDocument) => documents.flatMap((known) => known.methodOf(document.authMethods)),
     register,
     use,
   }

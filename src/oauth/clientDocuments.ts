@@ -92,20 +92,31 @@ const hostOf = (url: string): string =>
 /** Whether a `client_id` is meant as a document's URL: the ids this server gives out never look like one. */
 export const namesDocument = (clientId: string): boolean => /^https?:/i.test(clientId)
 
+/** How a client known by its document proves who it is, in the order this server prefers. */
+export type ClientMethod = "none" | "private_key_jwt"
+
 export type ClientDocumentsSettings = ClientIdDocuments & {
+  /** Whether `private_key_jwt` is on offer. Then a client whose document has it must use it (CIMD §5). */
+  readonly authenticates: boolean
   readonly fetch: Fetch
   /** Identifiers of this server and the ones its tokens are for: a client may not go by one of them (§10.1). */
   readonly reserved: (url: string) => boolean
 }
 
 export const createClientDocuments = (
-  { allow, fetch, reserved }: ClientDocumentsSettings,
+  { allow, authenticates, fetch, reserved }: ClientDocumentsSettings,
   records: Records,
   logger: Pick<Logger, "warn">,
 ) => {
   checkAllowed(allow)
   const allowed = List(allow)
   const hosts = allowed.map((entry) => (isHost(entry) ? entry : hostOf(entry)))
+
+  /** How the client with `methods` proves who it is here, or none when this server supports nothing it offers. */
+  const methodOf = (methods: ReadonlyArray<string>): Option<ClientMethod> =>
+    Option<ClientMethod>("private_key_jwt")
+      .filter((method) => authenticates && methods.includes(method))
+      .orElse(() => Option<ClientMethod>("none").filter((method) => methods.includes(method)))
 
   /** Why `clientId` is refused before anything is fetched, if it is. */
   const refusal = (clientId: string): Option<OAuthError> => {
@@ -141,11 +152,13 @@ export const createClientDocuments = (
       return Left("its token_endpoint_auth_method is not among its token_endpoint_auth_methods_supported")
     if (methods.some((method) => method.startsWith("client_secret")))
       return Left("it names an authentication method that needs a shared secret")
-    if (!methods.includes("none")) return Left("it offers no authentication method this server supports")
+    if (methodOf(methods).isNone()) return Left("it offers no authentication method this server supports")
     // Unset, RFC 7591's defaults. Grants this server doesn't know are passed over, not refused.
     const grantTypes = document.grant_types ?? ["authorization_code"]
     if (!grantTypes.includes("authorization_code") || !(document.response_types ?? ["code"]).includes("code"))
       return Left("it doesn't use the authorization code grant")
+    if (methodOf(methods).contains("private_key_jwt") && document.jwks === undefined && document.jwks_uri === undefined)
+      return Left("it offers private_key_jwt and names no keys")
     if (document.jwks !== undefined && document.jwks_uri !== undefined) return Left("it has both jwks and jwks_uri")
     if (document.jwks?.keys.some((key) => "d" in key || "k" in key)) return Left("it holds a private key")
     if (Option(document.jwks_uri).exists((uri) => !takesKeysFrom(uri)))
@@ -217,7 +230,10 @@ export const createClientDocuments = (
   const find = (clientId: string): Promise<Either<OAuthError, ClientDocument>> =>
     refusal(clientId).foldAsync<Either<OAuthError, ClientDocument>>(
       async () => {
-        const kept = await records.clientDocuments.find(clientId)
+        // One kept since before `identityAssertions` was unset may offer nothing this server supports now.
+        const kept = (await records.clientDocuments.find(clientId)).filter((record) =>
+          methodOf(record.document.authMethods).isSome(),
+        )
         return kept
           .filter((record) => record.freshUntil.getTime() > Date.now())
           .foldAsync<Either<OAuthError, ClientDocument>>(
@@ -232,7 +248,7 @@ export const createClientDocuments = (
       (problem) => Left(problem),
     )
 
-  return { find, refusal, takesKeysFrom }
+  return { find, methodOf, refusal, takesKeysFrom }
 }
 
 /** The document as the rest of the server sees any client. */

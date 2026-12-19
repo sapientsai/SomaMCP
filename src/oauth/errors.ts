@@ -16,6 +16,8 @@ export type OAuthError =
   | { readonly _tag: "ClientDocumentUnavailable" }
   /** The client proved who it is in a way it can't, such as with a secret when its document says `none`. */
   | { readonly _tag: "ClientNotAuthenticated"; readonly reason: string }
+  /** `accessTokenClaims` gives the user an identity assertion names no access. Shown to the admin who tests it. */
+  | { readonly _tag: "AccessDenied"; readonly reason: string }
   /** A signed assertion couldn't be checked: its signer's keys, or the store, can't be reached. Says nothing about it. */
   | { readonly _tag: "AssertionUnchecked" }
   /** A code, refresh token or PKCE verifier that is invalid, expired, spent, or someone else's. */
@@ -40,6 +42,7 @@ export type OAuthError =
   | { readonly _tag: "StepFailed" }
 
 export const OAuthError = {
+  accessDenied: (reason: string): OAuthError => ({ _tag: "AccessDenied", reason }),
   assertionUnchecked: (): OAuthError => ({ _tag: "AssertionUnchecked" }),
   clientDocumentRefused: (reason: string): OAuthError => ({ _tag: "ClientDocumentRefused", reason }),
   clientDocumentUnavailable: (): OAuthError => ({ _tag: "ClientDocumentUnavailable" }),
@@ -89,8 +92,10 @@ export const toWireError = (error: OAuthError): WireError => {
       return wire("invalid_client", error.reason)
     case "ClientDocumentUnavailable":
       return wire("server_error", "The server could not fetch the client's document. Try again.", 503)
+    case "AccessDenied":
+      return wire("access_denied", error.reason)
     case "AssertionUnchecked":
-      return wire("server_error", "The server could not check a signature just now. Try again.", 503)
+      return wire("server_error", "The server could not check this request just now. Try again.", 503)
     case "InvalidGrant":
       return wire("invalid_grant", error.reason)
     case "InvalidTarget":

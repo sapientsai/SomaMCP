@@ -90,3 +90,5 @@ export const createClientAuthentication = (
 
   return { authenticate }
 }
+
+export type ClientAuthentication = ReturnType<typeof createClientAuthentication>

@@ -16,9 +16,11 @@ import type { UpstreamTokens } from "./records.js"
  *
  * - `via: "sign-in"` — someone signed in with the provider. `claims` are the id token's, or `{}` without
  *   one, and `tokens` are the provider's: keep them out of logs and out of the claims you return.
- * - `via: "assertion"` — a trusted issuer vouched for them. The server doesn't accept assertions yet
- *   (#159, the JWT bearer grant); the case is here so a hook written now won't change when it does.
- *   Refuse it until you have decided whom to trust.
+ * - `via: "assertion"` — an issuer in `identityAssertions` vouched for them, and nothing else decides whether
+ *   they get in: `acceptSignIn` doesn't run. `claims` are the assertion's, with its signature and every
+ *   rule checked, and `issuer` is its `iss`. Return a `sub`: the one the person's sign-ins have. None of the
+ *   assertion's claims reach the token unless you return them. Never match a person by an `email` unless
+ *   you have verified that address or its domain yourself: whoever runs an issuer can put any there.
  *
  * `clientId` is the client, and `resource` the MCP server the token will open, as in `SignInContext`.
  */
@@ -58,6 +60,49 @@ export type ClaimsSource = (signIn: {
   resource: string
   tokens: UpstreamTokens
 }) => Promise<Either<OAuthError, ClaimsOutcome>>
+
+/** The same for an identity assertion, which has no provider tokens and gets no refresh token. */
+export type AssertionClaimsSource = (assertion: {
+  claims: Claims
+  clientId: string
+  issuer: string
+  resource: string
+}) => Promise<Either<OAuthError, ClaimsOutcome>>
+
+/** Asks the hook. Right: its answer, usable. Left: why it isn't, which is a failure and not a refusal. */
+const askHook = async (ask: AccessTokenClaims, user: AccessTokenUser): Promise<Either<unknown, AccessTokenAnswer>> =>
+  // Inside `then`, so a hook that throws is handled as one that rejects, and so is an answer that
+  // throws when it is read, such as from a getter.
+  (
+    await Try.fromPromise(
+      Promise.resolve()
+        .then(() => ask(user))
+        .then(readAnswer),
+    )
+  ).fold<Either<unknown, AccessTokenAnswer>>(
+    (error) => Left(error),
+    (answer) => answer,
+  )
+
+const hookFailed = (logger: Pick<Logger, "error">, why: unknown): Either<OAuthError, ClaimsOutcome> => {
+  logger.error("[somamcp/oauth] accessTokenClaims failed, so nothing was issued:", why)
+  return Left(Errors.signInUnchecked())
+}
+
+export const createAssertionClaims =
+  (ask: AccessTokenClaims, logger: Pick<Logger, "error">): AssertionClaimsSource =>
+  async (assertion) =>
+    (await askHook(ask, { ...assertion, via: "assertion" })).fold(
+      (why) => hookFailed(logger, why),
+      (usable) =>
+        Right<OAuthError, ClaimsOutcome>(
+          "refuse" in usable
+            ? { _tag: "Refused", reason: usable.refuse }
+            : isText(usable.claims.sub)
+              ? { _tag: "Granted", access: Option(usable.claims), refresh: Option.none() }
+              : { _tag: "NoSubject" },
+        ),
+    )
 
 const isPlain = (value: unknown): value is Claims =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -100,11 +145,6 @@ export const createClaimsSource = (
   { copyClaims, hook, needsSubject, subjectClaim }: ClaimsSettings,
   logger: Pick<Logger, "error">,
 ): ClaimsSource => {
-  const failed = (...why: unknown[]): Either<OAuthError, ClaimsOutcome> => {
-    logger.error("[somamcp/oauth] accessTokenClaims failed, so nothing was issued:", ...why)
-    return Left(Errors.signInUnchecked())
-  }
-
   const withSubject = (
     claims: Option<Claims>,
     subject: Option<string>,
@@ -128,28 +168,16 @@ export const createClaimsSource = (
         return Promise.resolve(withSubject(copied, known, copied))
       },
       async (ask) =>
-        // Inside `then`, so a hook that throws is handled as one that rejects, and so is an answer that
-        // throws when it is read, such as from a getter.
-        (
-          await Try.fromPromise(
-            Promise.resolve()
-              .then(() => ask({ claims: identity, clientId, resource, tokens, via: "sign-in" }))
-              .then(readAnswer),
-          )
-        ).fold(
-          (error) => failed(error),
-          (answer) =>
-            answer.fold(
-              (problem) => failed(problem),
-              (usable) =>
-                "refuse" in usable
-                  ? Right<OAuthError, ClaimsOutcome>({ _tag: "Refused", reason: usable.refuse })
-                  : withSubject(
-                      Option(usable.claims),
-                      (Option(usable.claims.sub).filter(isText) as Option<string>).orElse(() => known),
-                      Option.none(),
-                    ),
-            ),
+        (await askHook(ask, { claims: identity, clientId, resource, tokens, via: "sign-in" })).fold(
+          (why) => hookFailed(logger, why),
+          (usable) =>
+            "refuse" in usable
+              ? Right<OAuthError, ClaimsOutcome>({ _tag: "Refused", reason: usable.refuse })
+              : withSubject(
+                  Option(usable.claims),
+                  (Option(usable.claims.sub).filter(isText) as Option<string>).orElse(() => known),
+                  Option.none(),
+                ),
         ),
     )
   }

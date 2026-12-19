@@ -178,7 +178,12 @@ describe("loopback redirects in a document", () => {
 
   it("are told from other hosts by the client list itself, not only by the server's patterns", () => {
     const records = createRecords(createMemoryStore())
-    const settings = { allow: ["claude.ai"], fetch: () => Promise.reject(new Error()), reserved: () => false }
+    const settings = {
+      allow: ["claude.ai"],
+      authenticates: false,
+      fetch: () => Promise.reject(new Error()),
+      reserved: () => false,
+    }
     const registry = createClientRegistry(
       records,
       [],
