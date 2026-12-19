@@ -34,6 +34,8 @@ export const sameResource = (a: string, b: string): boolean => {
 /** The MCP endpoint's own URL: what the server's protected resource metadata calls `resource`. */
 export const resourceFor = (issuer: string, endpoint: string): string => `${issuer.replace(/\/+$/, "")}${endpoint}`
 
+const OWN = "An identity assertion can't open this server's own MCP endpoint. Sign in there instead."
+
 export type Resources = ReturnType<typeof createResources>
 
 /**
@@ -103,5 +105,48 @@ export const createResources = (
         ),
     )
 
-  return { forGrant, forSignIn, known, opens }
+  /**
+   * The `aud` for a token got with an identity assertion, whose `resource` claim is `claim`. Every server the
+   * claim names must be on the list, and a request picks one of them, or any on the list without a claim.
+   * When neither settles it, it is the only resource there is, or `fallback`: never a guess. This server's
+   * own endpoint is refused, since a token with no provider's behind it opens nothing here.
+   */
+  const forAssertion = (
+    claim: unknown,
+    asked: ReadonlyArray<string>,
+    fallback: Option<string>,
+  ): Either<OAuthError, string> => {
+    const bad = (reason: string): Either<OAuthError, string> =>
+      Left(Errors.invalidGrant(`The assertion can't be accepted: ${reason}.`))
+    const named: ReadonlyArray<unknown> = claim === undefined ? [] : Array.isArray(claim) ? claim : [claim]
+    if (claim !== undefined && named.length === 0) return bad("its resource is empty")
+    const claimed = List(named.map((uri) => (typeof uri === "string" ? listed(uri) : Option.none<string>())))
+    if (claimed.exists((uri) => uri.isNone())) return bad("its resource names a server this one issues no tokens for")
+    const allowed = claim === undefined ? list : list.filter((uri) => claimed.exists((c) => c.contains(uri)))
+
+    const unasked = (): Either<OAuthError, string> =>
+      (allowed.size === 1
+        ? Option(allowed.toArray()[0])
+        : fallback.flatMap(listed).filter((uri) => allowed.contains(uri))
+      )
+        .toEither(Errors.invalidTarget("The request needs a resource: several servers fit, and none is the default."))
+        .filterOrElse(
+          (uri) => !isOwn(uri),
+          () => Errors.accessDenied(OWN),
+        )
+
+    return single(asked).flatMap((resource) =>
+      resource.fold(unasked, (uri) =>
+        listed(uri)
+          .filter((found) => allowed.contains(found))
+          .toEither(Errors.invalidTarget("This server does not issue tokens for that resource with this assertion."))
+          .filterOrElse(
+            (found) => !isOwn(found),
+            () => Errors.invalidTarget(OWN),
+          ),
+      ),
+    )
+  }
+
+  return { forAssertion, forGrant, forSignIn, known, opens }
 }

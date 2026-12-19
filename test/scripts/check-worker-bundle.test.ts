@@ -94,6 +94,16 @@ describe("check-worker-bundle", () => {
     expect(output).toContain('imports the MCP client "@modelcontextprotocol/client"')
   })
 
+  it.each([
+    ["somamcp", "index.js"],
+    ["somamcp/cloudflare", "cloudflare/index.js"],
+  ])("fails the JWT library reaching %s, and allows it in somamcp/oauth", async (_name, entry) => {
+    const { code, output } = await check({ [entry]: `${CLEAN[entry as keyof typeof CLEAN]}import "jose"\n` })
+    expect(code).toBe(1)
+    expect(output).toContain('imports the JWT library "jose"')
+    expect((await check({ "oauth/index.js": `${CLEAN["oauth/index.js"]}import "jose"\n` })).code).toBe(0)
+  })
+
   it("fails the MCP client loaded by a dynamic import from the main entry", async () => {
     const { code, output } = await check({
       "index.js": `${CLEAN["index.js"]}export const load = () => import("@modelcontextprotocol/client")\n`,

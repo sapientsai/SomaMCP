@@ -32,6 +32,9 @@ const WORKER_ENTRIES = [
 // gateways never bundles it.
 const GATEWAY_CLIENT = "@modelcontextprotocol/client"
 const GATEWAY_CLIENT_ENTRIES = ["gateway/index.js", "node/index.js"]
+// The JWT library: only the OAuth server checks other people's signatures.
+const JOSE = "jose"
+const JOSE_ENTRIES = ["oauth/index.js", "node/index.js"]
 // Cloudflare's own modules: only somamcp/cloudflare may load them, or every other runtime
 // fails on import.
 const CLOUDFLARE = "cloudflare:"
@@ -179,6 +182,14 @@ for (const entry of WORKER_ENTRIES.filter((e) => !GATEWAY_CLIENT_ENTRIES.include
     specifiers
       .filter((s) => s === GATEWAY_CLIENT || s.startsWith(`${GATEWAY_CLIENT}/`))
       .forEach((s) => problems.push(`${path} (loaded by ${entry}) imports the MCP client "${s}"`))
+  }
+}
+
+for (const entry of WORKER_ENTRIES.filter((e) => !JOSE_ENTRIES.includes(e))) {
+  for (const [path, specifiers] of await closure(entry)) {
+    specifiers
+      .filter((s) => s === JOSE || s.startsWith(`${JOSE}/`))
+      .forEach((s) => problems.push(`${path} (loaded by ${entry}) imports the JWT library "${s}"`))
   }
 }
 

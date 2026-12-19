@@ -277,7 +277,7 @@ export const createRecords = (store: TokenStore) => {
      * keep one signer from using up another's `jti`. Rejects when the store can't say.
      */
     claim: async (
-      { jti, kind, signer }: { jti: string; kind: "client"; signer: string },
+      { jti, kind, signer }: { jti: string; kind: "client" | "identity"; signer: string },
       until: Date,
     ): Promise<boolean> => {
       const key = `${KEY.usedAssertion}${toHex(await sha256(JSON.stringify([kind, signer, jti])))}`

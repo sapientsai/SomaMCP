@@ -465,6 +465,36 @@ node -e 'crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true,
 2. Make the next key `signing`, and move the old one to `published`. Its public half is enough.
 3. Once the last token the old key signed has expired, an hour later by default, remove it.
 
+**Sign-in with no sign-in screen (Claude's auto-connect).** Claude can vouch for a person in a Claude Team or Enterprise organization, so they reach your MCP server without signing in ([Enterprise Managed Auth](https://claude.com/docs/connectors/building/enterprise-managed-auth)). Claude sends a signed statement of who they are, an identity assertion, and gets an access token for it. Everyone else signs in as before.
+
+```typescript
+const auth = createOAuthProxyProvider({
+  accessTokenClaims: async (user) => {
+    const person =
+      user.via === "assertion"
+        ? await directory.findByVerifiedEmail(String(user.claims.email ?? "").toLowerCase())
+        : await directory.find(String(user.claims.sub))
+    return person ? { claims: { roles: person.roles, sub: person.id } } : { refuse: "You have no account here." }
+  },
+  accessTokenKeys: JSON.parse(env.ACCESS_TOKEN_KEYS),
+  baseUrl: "https://auth.example.com",
+  clientIdDocuments: { allow: ["claude.ai"] },
+  identityAssertions: { trustedIssuers: [{ issuer: "https://identity.anthropic.com/issuers/<your organization's>" }] },
+  resources: ["https://gateway.example.com/mcp"],
+  // ...
+})
+```
+
+- **`accessTokenClaims` alone decides who gets in.** `acceptSignIn` and the Azure provider's tenant check need an id token, so they don't run here. A `{ refuse }` reaches Claude as `access_denied` with your reason, which the admin sees when they test the connection. The token carries only what you return, and you must return a `sub`: the same one the person's own sign-ins get.
+- **How to match a person.** For an assertion Claude's issuer made, match the whole `email`, ignoring case and keeping dots and plus tags, and not `sub`. For one from an identity provider, match `user.issuer` and `sub` together. Whoever runs an issuer can put any address in `email`, so trust it only for an address or domain you have verified.
+- **`trustedIssuers`** are exact strings. Claude's differ only in their path, so never shorten one. Set `audTenant` to check the assertion's `aud_tenant` when it has one, and `tenant` for an issuer that serves several tenants, whose own `tenant` claim must then match.
+- **It also needs** `accessTokenKeys`, `clientIdDocuments` and `resources`, and creating the server throws without them. With several `resources`, set `defaultResource` for a request that names none.
+- **The store must last, and be shared by every instance.** An assertion works once, and the store remembers which were used. With the memory store, a copied one works again after a restart, until it expires. A store of your own needs `add`, as one atomic operation. The disk store's needs hard links, which a few network file systems lack.
+- **The client signs for itself** with `private_key_jwt`. Claude does, from a second document of its own. A client whose document has that method must then use it for ordinary sign-ins too, and Claude does that as well. A registered client can't use this grant.
+- **The token** lasts an hour at most, with no refresh token: Claude sends a new assertion. It is for a resource server that checks tokens by itself. It opens nothing on this server's own `/mcp`, and `revokeUser` doesn't reach it.
+- **The whole exchange has 8 seconds,** your hook included, because Claude waits 10. After that the client gets `server_error`.
+- **Don't tie an MCP session to one access token** on the resource server: Claude can get a new token while it keeps its session. If you must, answer 404 when the tie breaks, so the client starts a new session. somamcp keeps no sessions.
+
 **The consent page** shows the app's registered name, the host the user returns to, the provider and the requested scopes. Anyone can register any name, so the page asks the user to approve only if they started from the return host, which is the verified part.
 
 The page is a confirmation for the user, not a guard against a hostile client. Whoever starts a sign-in holds its transaction id, so they can approve it themselves. What stops a stolen sign-in is the redirect-URI allow-list: the code only ever goes to a URI on it. Keep `allowedRedirectUriPatterns` to hosts you trust, such as `https://claude.ai/*` and loopback.
@@ -524,7 +554,7 @@ const auth = createAzureProvider({
 - **`allow`** takes hosts, which match exactly and never their subdomains, and the URLs of single documents. Nothing else is fetched: `/oauth/authorize` is open to anyone, so without a list a stranger could have your server fetch any address. List only public hosts you trust to say who a client is.
 - **`allowedRedirectUriPatterns` still applies.** A redirect must be in the document and on your list. Claude Code's document names `http://localhost/callback` and `http://127.0.0.1/callback` with no port and listens on any, so for these clients the port is ignored on loopback.
 - **A document is kept** as long as its `Cache-Control` says, between 5 minutes and a day, and an hour when it says nothing. While its host can't be reached or answers with an error of its own, the last copy serves for another day. One that is gone, has moved or now says something unusable is refused at once, and the log says why.
-- **Only public clients, for now.** The document must allow the method `none`, and such a client must send no secret. Claude's does.
+- **Only public clients, unless `identityAssertions` is set.** The document must allow the method `none`, and such a client must send no credentials. Claude's does.
 - **Taking a host off the list** ends its clients' sessions at their next refresh, and `allow: []` ends them all. Unsetting the option only stops new sign-ins.
 - **Registration still works** beside it, for clients that need it.
 

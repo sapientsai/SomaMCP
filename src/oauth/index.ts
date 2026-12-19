@@ -83,6 +83,7 @@ export type { AccessTokenAnswer, AccessTokenClaims, AccessTokenUser } from "./ac
 export type { ClaimsPolicy } from "./claims.js"
 export type { ClientIdDocuments } from "./clientDocuments.js"
 export type { OAuthError } from "./errors.js"
+export type { IdentityAssertions, TrustedIssuer } from "./identityAssertions.js"
 export type { AccessTokenKey, AccessTokenKeys, Jwks, PublicJwk } from "./keys.js"
 export { publicJwks } from "./keys.js"
 export type { AzureSession, OAuthAuthProvider, OAuthSession } from "./provider.js"

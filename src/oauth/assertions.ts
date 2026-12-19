@@ -8,7 +8,7 @@ import { z } from "zod"
 import type { OAuthError } from "./errors.js"
 
 /** Never `none` or a shared secret: anyone can read the keys these are checked with. */
-const ALGORITHMS = ["ES256", "RS256"]
+export const ALGORITHMS = ["ES256", "RS256"]
 
 /** In seconds: how far the signer's clock may be from this one. */
 export const SKEW = 60

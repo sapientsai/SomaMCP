@@ -1,19 +1,29 @@
 // The OAuth 2.1 authorization server, put together: it registers clients, runs the
 // browser flow, issues and refreshes tokens, and resolves its tokens to the upstream ones.
-import { Option } from "functype"
+import { Option, Set, Try } from "functype"
 
 import type { Logger } from "../types/server.js"
 import { type AcceptSignIn, createSignInCheck } from "./acceptance.js"
-import { type AccessTokenClaims, createClaimsSource } from "./accessClaims.js"
+import { type AccessTokenClaims, createAssertionClaims, createClaimsSource } from "./accessClaims.js"
+import { ALGORITHMS } from "./assertions.js"
 import { createAuthorization } from "./authorization.js"
 import { type ClaimsPolicy, createClaimsCopier } from "./claims.js"
+import { createClientAuthentication } from "./clientAuthentication.js"
 import { type ClientIdDocuments, createClientDocuments } from "./clientDocuments.js"
 import { createClientRegistry, parseRedirectPatterns } from "./clients.js"
 import { createGrants } from "./grants.js"
+import {
+  createAssertionGrant,
+  FETCH_MS,
+  ID_JAG_PROFILE,
+  type IdentityAssertions,
+  JWT_BEARER,
+} from "./identityAssertions.js"
 import { createJwtSigner } from "./jwt.js"
 import { type AccessTokenKeys, createKeySet } from "./keys.js"
 import { checkBaseUrl } from "./origin.js"
 import { createRecords } from "./records.js"
+import { createRemoteCache } from "./remoteCache.js"
 import { canonicalResource, createResources, sameResource } from "./resources.js"
 import { type AfterSignIn, createNextStep } from "./steps.js"
 import { isEncryptedStore } from "./stores/sealed.js"
@@ -122,6 +132,15 @@ export type Lifetimes = {
  * - `consentRequired` — show the consent page before the provider's sign-in. Defaults to true.
  * - `encryptionKey` — encrypts the store's contents. Unset generates one per process, so
  *   stored tokens do not survive a restart; `false` stores them unencrypted.
+ * - `identityAssertions` — take an issuer's word for who a user is, through the JWT bearer grant (RFC 7523),
+ *   so Claude's auto-connect needs no sign-in screen. People can still sign in as before. `trustedIssuers`
+ *   lists whom to trust, and `accessTokenClaims` alone decides who gets in: `acceptSignIn`, and the Azure
+ *   provider's tenant check, don't run. The client must prove who it is with `private_key_jwt`, and gets an
+ *   access token for an hour at most, with no refresh token. `revokeUser` doesn't reach these tokens. A
+ *   client whose document offers `private_key_jwt` must then use it for ordinary sign-ins too. Creating the
+ *   server throws without `accessTokenClaims`, `accessTokenKeys`, `clientIdDocuments` and `resources`, or with
+ *   a store that lacks `add`. The store must outlive the process and be shared by every instance, or a
+ *   copied assertion works again.
  * - `jwtSigningKey` — signs issued tokens. Unset generates one per process, so tokens stop
  *   working on restart.
  * - `refreshRetryWindow` — seconds after a refresh during which its used refresh token, sent
@@ -168,6 +187,7 @@ export type OAuthProxyConfig = {
   consentRequired?: boolean
   encryptionKey?: string | false
   fetch?: (url: string, init: RequestInit) => Promise<Response>
+  identityAssertions?: IdentityAssertions
   jwtSigningKey?: string
   lifetimes?: Lifetimes
   logger?: Pick<Logger, "error" | "warn">
@@ -192,6 +212,7 @@ export type OAuthProxyConfig = {
 
 /** Authorization server metadata (RFC 8414), as served at `/.well-known/oauth-authorization-server`. */
 type AuthorizationServerMetadata = {
+  readonly authorization_grant_profiles_supported?: ReadonlyArray<string>
   readonly authorization_endpoint: string
   readonly authorization_response_iss_parameter_supported?: boolean
   readonly client_id_metadata_document_supported?: boolean
@@ -204,6 +225,7 @@ type AuthorizationServerMetadata = {
   readonly scopes_supported: ReadonlyArray<string>
   readonly token_endpoint: string
   readonly token_endpoint_auth_methods_supported: ReadonlyArray<string>
+  readonly token_endpoint_auth_signing_alg_values_supported?: ReadonlyArray<string>
 }
 
 /** Where the public keys are served. */
@@ -319,6 +341,46 @@ const checkIssuerSent = (config: OAuthProxyConfig): void => {
     throw new Error("[somamcp/oauth] clientIdDocuments needs authorizationResponseIss, so leave that unset or true.")
 }
 
+const isIssuerUrl = (issuer: string): boolean =>
+  Try(() => new URL(issuer))
+    .toOption()
+    .exists((url) => url.protocol === "https:" && url.username === "" && url.password === "" && !/[?#]/.test(issuer))
+
+/**
+ * Everything the JWT bearer grant can't be safe, or any use, without.
+ *
+ * @interop Refused when the server is created: the factory has no other way to report a bad config.
+ */
+const checkAssertions = (config: OAuthProxyConfig, store: TokenStore, logger: Pick<Logger, "warn">): void => {
+  const given = config.identityAssertions
+  if (given === undefined) return
+  const issuers = given.trustedIssuers.map((entry) => entry.issuer)
+  const bad = issuers.filter((issuer) => !isIssuerUrl(issuer))
+  const { defaultResource } = given
+  const problems = [
+    ...(config.accessTokenClaims === undefined ? ["accessTokenClaims, which alone decides who gets in"] : []),
+    ...(config.accessTokenKeys === undefined ? ["accessTokenKeys, or nothing could check its tokens"] : []),
+    ...(config.clientIdDocuments === undefined ? ["clientIdDocuments, or no client could use it"] : []),
+    ...(config.resources === undefined ? ["resources, which its tokens are for"] : []),
+    ...(issuers.length === 0 ? ["a trusted issuer"] : []),
+    ...(bad.length > 0 ? [`https URLs with no query or fragment as issuers, not "${bad.join('", "')}"`] : []),
+    ...(Set(issuers).size === issuers.length ? [] : ["each trusted issuer once"]),
+    ...(defaultResource === undefined || (config.resources ?? []).some((uri) => sameResource(uri, defaultResource))
+      ? []
+      : ["a defaultResource that is one of resources"]),
+    ...(store.add === undefined ? ["a store with add, as one atomic operation"] : []),
+  ]
+  if (problems.length > 0) throw new Error(`[somamcp/oauth] identityAssertions needs ${problems.join("; ")}.`)
+  if (config.acceptSignIn !== undefined)
+    logger.warn(
+      "[somamcp/oauth] acceptSignIn doesn't run for identityAssertions: accessTokenClaims alone decides who gets in there.",
+    )
+  if (config.store === undefined)
+    logger.warn(
+      "[somamcp/oauth] identityAssertions with no store: used assertions are forgotten on restart, and could be used again until they expire.",
+    )
+}
+
 /** `ownEndpoint` reads the MCP path this server is mounted at, once it is (resources.ts). */
 export const createAuthorizationServer = (
   config: OAuthProxyConfig,
@@ -388,6 +450,7 @@ export const createAuthorizationServer = (
       ? plainStore
       : platform.encrypt(plainStore, config.encryptionKey ?? generatedKey("encryptionKey"), logger)
 
+  checkAssertions(config, store, logger)
   const records = createRecords(store)
   const acceptSignIn = Option(config.acceptSignIn).map((accept) => createSignInCheck(accept, logger))
   const afterSignIn = Option(config.afterSignIn).map((after) => createNextStep(after, logger))
@@ -404,6 +467,7 @@ export const createAuthorizationServer = (
     createClientDocuments(
       {
         allow,
+        authenticates: config.identityAssertions !== undefined,
         fetch: fetchOut,
         reserved: (url) =>
           sameResource(url, config.baseUrl) || (config.resources ?? []).some((resource) => sameResource(resource, url)),
@@ -450,18 +514,47 @@ export const createAuthorizationServer = (
     resources,
   )
   const subjectClaim = config.subjectClaim ?? "sub"
+  const accessTokenMax = Option(config.lifetimes?.accessTokenMax)
+    .filter((seconds) => seconds > 0)
+    .orElse(() => keys.map(() => DEFAULT_KEYED_ACCESS_TOKEN_MAX))
+  const scopeKey = config.upstream.scopeKey ?? ((scope: string) => scope)
+  const assertions = Option(config.identityAssertions).flatMap((given) =>
+    documents
+      .flatMap((known) => Option(config.accessTokenClaims).map((hook) => ({ hook, known })))
+      .map(({ hook, known }) => {
+        const cache = createRemoteCache(fetchOut, records, logger)
+        return {
+          authentication: createClientAuthentication(
+            { issuer: config.baseUrl, takesKeysFrom: known.takesKeysFrom, timeoutMs: FETCH_MS },
+            cache,
+            records,
+            logger,
+          ),
+          grant: createAssertionGrant(
+            { ...given, issuer: config.baseUrl, scopeKey, scopes: config.scopes },
+            {
+              cache,
+              claimsFor: createAssertionClaims(hook, logger),
+              lifetime: accessTokenMax.getOrElse(() => DEFAULT_KEYED_ACCESS_TOKEN_MAX),
+              records,
+              resources,
+              signer,
+            },
+            logger,
+          ),
+        }
+      }),
+  )
   const grants = createGrants(
     {
       acceptSignIn,
-      accessTokenMax: Option(config.lifetimes?.accessTokenMax)
-        .filter((seconds) => seconds > 0)
-        .orElse(() => keys.map(() => DEFAULT_KEYED_ACCESS_TOKEN_MAX)),
+      accessTokenMax,
       allowPlainPkce,
       defaultAccessTokenLifetime: lifetimes.accessToken,
       issuer: config.baseUrl,
       refreshRetryWindow: retryWindowOrThrow(config.refreshRetryWindow),
       refreshTokenLifetime: lifetimes.refreshToken,
-      scopeKey: config.upstream.scopeKey ?? ((scope) => scope),
+      scopeKey,
       scopes: config.scopes,
       subjectClaim,
       widenScopesOnRefresh: config.widenScopesOnRefresh ?? false,
@@ -480,6 +573,7 @@ export const createAuthorizationServer = (
       },
       logger,
     ),
+    assertions,
     logger,
   )
 
@@ -492,13 +586,15 @@ export const createAuthorizationServer = (
       }),
   )
 
+  const takesAssertions = assertions.isSome()
   /** Authorization server metadata (RFC 8414), with keys in the order FastMCP served them. */
   const metadata = (): AuthorizationServerMetadata => ({
     authorization_endpoint: endpoint("/oauth/authorize"),
+    ...(takesAssertions ? { authorization_grant_profiles_supported: [ID_JAG_PROFILE] } : {}),
     ...(sendIssuer ? { authorization_response_iss_parameter_supported: true } : {}),
     ...(config.clientIdDocuments === undefined ? {} : { client_id_metadata_document_supported: true }),
     code_challenge_methods_supported: allowPlainPkce ? ["S256", "plain"] : ["S256"],
-    grant_types_supported: ["authorization_code", "refresh_token"],
+    grant_types_supported: ["authorization_code", "refresh_token", ...(takesAssertions ? [JWT_BEARER] : [])],
     issuer: config.baseUrl,
     ...keys.fold(
       () => ({}),
@@ -509,7 +605,13 @@ export const createAuthorizationServer = (
     scopes_supported: config.scopes,
     token_endpoint: endpoint("/oauth/token"),
     // Public clients authenticate with PKCE alone; confidential ones may send their secret.
-    token_endpoint_auth_methods_supported: ["none", "client_secret_basic", "client_secret_post"],
+    token_endpoint_auth_methods_supported: [
+      "none",
+      "client_secret_basic",
+      "client_secret_post",
+      ...(takesAssertions ? ["private_key_jwt"] : []),
+    ],
+    ...(takesAssertions ? { token_endpoint_auth_signing_alg_values_supported: ALGORITHMS } : {}),
   })
 
   return {
