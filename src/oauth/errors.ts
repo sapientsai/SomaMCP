@@ -28,7 +28,7 @@ export type OAuthError =
   | { readonly _tag: "SignInRefused"; readonly reason: string }
   /** `acceptSignIn` itself failed, which says nothing about the account. Nothing is issued; a refresh can be retried. */
   | { readonly _tag: "SignInUnchecked" }
-  /** `afterSignIn` failed, so the sign-in ended with no code. */
+  /** `afterSignIn` failed, so the sign-in ended with no code; or the server's signing key doesn't work. */
   | { readonly _tag: "StepFailed" }
 
 export const OAuthError = {

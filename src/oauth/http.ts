@@ -13,13 +13,16 @@ import type { BrowserStep } from "./authorization.js"
 import { type OAuthError, toWireError, wireErrorBody } from "./errors.js"
 import { consentPage, errorPage } from "./pages.js"
 import { json, protectedResourceRoutes } from "./protectedResource.js"
-import type { AuthorizationServer } from "./server.js"
+import { type AuthorizationServer, JWKS_PATH } from "./server.js"
 
 /** Registration, consent and token requests need a few KiB; this leaves room for a client's `jwks`. */
 const MAX_BODY_KIB = 64
 const HTML_TYPE = "text/html; charset=utf-8"
 /** Responses carrying credentials must not be cached (RFC 6749 §5.1). */
 const NO_STORE = { "Cache-Control": "no-store", Pragma: "no-cache" }
+
+/** How long a resource server may keep the keys: shorter than any wait before signing with a new one. */
+const JWKS_CACHE = { "Cache-Control": "public, max-age=300" }
 
 const html = (body: string, status: number): Response =>
   new Response(body, { headers: { "Content-Type": HTML_TYPE, ...PAGE_SECURITY_HEADERS }, status })
@@ -157,8 +160,17 @@ export const createOAuthRoutes = (
         ]
       : []
 
+    /** Only with `accessTokenKeys`: HS256 has no public key to serve. */
+    const jwks = server.jwks.fold(
+      (): ReadonlyArray<AuthRoute> => [],
+      (keys): ReadonlyArray<AuthRoute> => [
+        { handler: () => json(keys, 200, JWKS_CACHE), method: "GET", path: JWKS_PATH },
+      ],
+    )
+
     return [
       ...resume,
+      ...jwks,
       { handler: () => json(server.metadata(), 200), method: "GET", path: "/.well-known/oauth-authorization-server" },
       ...protectedResource(endpoint),
       {
