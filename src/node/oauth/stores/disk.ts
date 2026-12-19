@@ -200,20 +200,36 @@ export const createDiskStore = (options: DiskStoreOptions): TokenStore => {
       },
       (all) =>
         List(all.filter((name) => name.endsWith(extension))).foldLeft(Promise.resolve())((previous, name) =>
-          previous.then(() => sweep(name).catch(() => {})),
+          previous.then(() => inTurn(join(directory, name), () => sweep(name)).catch(() => {})),
         ),
     )
   }
   const stop = background(options.cleanupIntervalMs ?? CLEANUP_INTERVAL_MS, () => void cleanup())
 
+  /**
+   * This store's calls on one file, one after another: while the sweep has a file aside, a read would miss it and
+   * a delete would leave it to come back. Other processes' calls can still meet that moment.
+   */
+  const turns = new Map<string, Promise<unknown>>()
+  const inTurn = <R>(file: string, work: () => Promise<R>): Promise<R> => {
+    const turn = (turns.get(file) ?? Promise.resolve()).then(work)
+    const settled = turn
+      .catch(() => {})
+      .then(() => {
+        if (turns.get(file) === settled) turns.delete(file)
+      })
+    turns.set(file, settled)
+    return turn
+  }
+
   return {
-    add,
+    add: (key, value, ttl) => inTurn(fileFor(key), () => add(key, value, ttl)),
     cleanup,
     close: stop,
     // A failed delete only leaves an entry behind until it expires.
-    delete: (key) => rm(fileFor(key), { force: true }).catch(() => {}),
-    get,
-    save,
-    take,
+    delete: (key) => inTurn(fileFor(key), () => rm(fileFor(key), { force: true })).catch(() => {}),
+    get: (key) => inTurn(fileFor(key), () => get(key)),
+    save: (key, value, ttl) => inTurn(fileFor(key), () => save(key, value, ttl)),
+    take: (key) => inTurn(fileFor(key), () => take(key)),
   }
 }

@@ -66,26 +66,49 @@ describe("a key saved anew while its expired entry is being cleared", () => {
 
   it("goes back by a rename where the disk has no hard links", async () => {
     links.supported = false
-    const store = open()
+    const [store, other] = [open(), open()]
     await store.save("k", "old", 1)
     vi.setSystemTime(START + 5_000)
-    between.now = () => store.save("k", "new", 3_600)
+    between.now = () => other.save("k", "new", 3_600)
     await store.cleanup()
     expect(await store.get("k")).toBe("new")
     expect(await readdir(at.directory)).toEqual(["k.json"])
   })
 
   it("gives way to one saved later still", async () => {
-    const store = open()
+    const [store, other] = [open(), open()]
     await store.save("k", "old", 1)
     vi.setSystemTime(START + 5_000)
     between.now = async () => {
-      await store.save("k", "new", 3_600)
-      between.now = () => store.save("k", "newest", 3_600)
+      await other.save("k", "new", 3_600)
+      between.now = () => other.save("k", "newest", 3_600)
     }
     await store.cleanup()
     expect(await store.get("k")).toBe("newest")
     expect(await readdir(at.directory)).toEqual(["k.json"])
+  })
+
+  it.each<[string, (store: ReturnType<typeof createDiskStore>) => Promise<unknown> | undefined, unknown, unknown]>([
+    ["read", (store) => store.get("k"), "new", "new"],
+    ["taken", (store) => store.take?.("k"), "new", undefined],
+    ["deleted", (store) => Promise.resolve(store.delete("k")), undefined, undefined],
+    ["added", (store) => store.add?.("k", "mine", 3_600), false, "new"],
+  ])("is there to be %s by the same store while the cleanup has it aside", async (_name, call, answer, left) => {
+    const [store, other] = [open(), open()]
+    await store.save("k", "old", 1)
+    vi.setSystemTime(START + 5_000)
+    const called: Array<Promise<unknown> | undefined> = []
+    between.now = async () => {
+      await other.save("k", "new", 3_600)
+      // The second look, with the new file under a private name.
+      between.now = async () => {
+        called.push(call(store))
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+    }
+    await store.cleanup()
+    expect(await Promise.all(called)).toEqual([answer])
+    expect(await store.get("k")).toBe(left)
   })
 
   it("is cleared by the cleanup when nothing new took its place, and hidden until then", async () => {

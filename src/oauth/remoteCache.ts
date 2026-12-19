@@ -54,63 +54,70 @@ export const createRemoteCache = (fetch: Fetch, records: Records, logger: Pick<L
 
     /** Whether a fetch failed too recently to ask again. A fresh copy can wait longer than a missing one. */
     const failedJustNow = async (): Promise<boolean> =>
-      (await records.remoteFailures.find(url)).exists(
-        (failedAt) => !longAgo(failedAt, last.exists(({ record }) => isFresh(record)) ? AGAIN : RETRY),
+      (await records.remoteFailed.find(url)).exists(
+        (at) => !longAgo(at, last.exists(({ record }) => isFresh(record)) ? AGAIN : RETRY),
       )
 
-    const failed = async (problem: RemoteProblem): Promise<Either<OAuthError, A>> => {
-      await records.remoteFailures.save(url, AGAIN)
+    /**
+     * What to answer without a new one: the copy, unless it is stale and a fetch that began after it was told
+     * that it no longer holds. Nothing is deleted for that, because another request may just have stored a new one.
+     */
+    const fallBack = async (copy: typeof last): Promise<Option<A>> => {
+      const gone = await records.remoteGone.find(url)
+      return copy
+        .filter(({ record }) => isFresh(record) || !gone.exists((at) => record.askedAt.getTime() <= at.getTime()))
+        .map(({ value }) => value)
+    }
+
+    const failed = async (problem: RemoteProblem, startedAt: Date): Promise<Either<OAuthError, A>> => {
+      await records.remoteFailed.save(url, new Date(), AGAIN)
       // Looked up again: another request may have had an answer while this one waited.
-      const kept = await records.remote.find(url)
+      const copy = (await records.remote.find(url)).flatMap(readable)
       const passing = problem._tag === "NotRetrieved" && problem.transient
-      return (
-        kept
-          // Anyone can name a made-up key and bring on a fetch, so a bad answer to one can't push out fresh keys.
-          .filter((record) => passing || isFresh(record))
-          .flatMap(readable)
-          .foldAsync<Either<OAuthError, A>>(
-            async () => {
-              if (kept.isSome()) await records.remote.delete(url)
-              return unavailable(problem.reason)
-            },
-            // An outage at the other server doesn't stop sign-ins that its last answer still covers.
-            ({ value }) => {
-              logger.warn(`[somamcp/oauth] could not fetch ${url} again (${problem.reason}); using the last answer.`)
-              return Promise.resolve(Right(value))
-            },
-          )
+      // Anyone can name a made-up key and bring on a fetch, so a bad answer to one can't push out fresh keys.
+      if (!passing && !copy.exists(({ record }) => isFresh(record)))
+        await records.remoteGone.save(url, startedAt, FRESH.most + STALE)
+      return (await fallBack(copy)).fold(
+        () => unavailable(problem.reason),
+        (value) => {
+          // An outage at the other server doesn't stop sign-ins that its last answer still covers.
+          logger.warn(`[somamcp/oauth] could not fetch ${url} again (${problem.reason}); using the last answer.`)
+          return Right<OAuthError, A>(value)
+        },
       )
     }
 
-    const fetchNow = async (): Promise<Either<OAuthError, A>> =>
-      (await fetchJson(fetch, url, MAX_BYTES, timeoutMs)).foldAsync<Either<OAuthError, A>>(failed, ({ body, maxAge }) =>
-        read(body).foldAsync<Either<OAuthError, A>>(
-          () => failed({ _tag: "Unusable", reason: "it is not what was expected there" }),
-          async (value) => {
-            const fresh = Math.min(
-              Math.max(
-                maxAge.getOrElse(() => FRESH.unsaid),
-                FRESH.least,
-              ),
-              FRESH.most,
-            )
-            await records.remote.save({
-              askedAt: new Date(),
-              body,
-              freshUntil: inSeconds(fresh),
-              keepUntil: inSeconds(fresh + STALE),
-              url,
-            })
-            return Right(value)
-          },
-        ),
+    const fetchNow = async (startedAt: Date): Promise<Either<OAuthError, A>> =>
+      (await fetchJson(fetch, url, MAX_BYTES, timeoutMs)).foldAsync<Either<OAuthError, A>>(
+        (problem) => failed(problem, startedAt),
+        ({ body, maxAge }) =>
+          read(body).foldAsync<Either<OAuthError, A>>(
+            () => failed({ _tag: "Unusable", reason: "it is not what was expected there" }, startedAt),
+            async (value) => {
+              const fresh = Math.min(
+                Math.max(
+                  maxAge.getOrElse(() => FRESH.unsaid),
+                  FRESH.least,
+                ),
+                FRESH.most,
+              )
+              await records.remote.save({
+                askedAt: new Date(),
+                body,
+                freshUntil: inSeconds(fresh),
+                keepUntil: inSeconds(fresh + STALE),
+                url,
+              })
+              return Right(value)
+            },
+          ),
       )
 
     if (usable.isSome()) return usable.map(({ value }) => value).toEither(Errors.assertionUnchecked())
-    if (!(await failedJustNow())) return fetchNow()
-    return last.fold(
+    if (!(await failedJustNow())) return fetchNow(new Date())
+    return (await fallBack(last)).fold(
       () => unavailable("the last try failed a moment ago"),
-      ({ value }) => Right<OAuthError, A>(value),
+      (value) => Right<OAuthError, A>(value),
     )
   }
 

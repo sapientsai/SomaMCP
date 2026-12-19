@@ -22,7 +22,8 @@ const KEY = {
   pending: "transaction:",
   refreshed: "refreshed:",
   remote: "remote:",
-  remoteFailure: "remote-failed:",
+  remoteFailed: "remote-failed:",
+  remoteGone: "remote-gone:",
   revoked: "revoked:",
   upstream: "upstream:",
   usedAssertion: "used-assertion:",
@@ -80,8 +81,8 @@ const clientDocumentSchema = z.object({
   keepUntil: date,
 })
 
-/** When a fetch of a URL last failed (remoteCache.ts). Apart from its answer, so a failure never writes over one. */
-const remoteFailureSchema = z.object({ failedAt: date, url: z.string() })
+/** A moment noted about a URL (remoteCache.ts). Apart from its answer, so a failure never writes over one. */
+const remoteMomentSchema = z.object({ at: date, url: z.string() })
 
 /** What a URL last answered (remoteCache.ts). 2.20.0 also saved one with no `body`, for a try that failed. */
 const remoteSchema = z.object({
@@ -267,18 +268,16 @@ export const createRecords = (store: TokenStore) => {
   const remoteKey = async (url: string, prefix: string = KEY.remote): Promise<string> =>
     `${prefix}${toHex(await sha256(url))}`
 
-  const remoteFailures = {
-    /** When a fetch of `url` last failed, for as long as `save` was told to remember it. */
+  const remoteMoments = (prefix: string) => ({
     find: async (url: string): Promise<Option<Date>> =>
-      decode(remoteFailureSchema, await store.get(await remoteKey(url, KEY.remoteFailure)))
+      decode(remoteMomentSchema, await store.get(await remoteKey(url, prefix)))
         .filter((record) => record.url === url)
-        .map((record) => record.failedAt),
-    save: async (url: string, seconds: number): Promise<void> =>
-      store.save(await remoteKey(url, KEY.remoteFailure), { failedAt: new Date(), url }, seconds),
-  }
+        .map((record) => record.at),
+    save: async (url: string, at: Date, seconds: number): Promise<void> =>
+      store.save(await remoteKey(url, prefix), { at, url }, seconds),
+  })
 
   const remote = {
-    delete: async (url: string): Promise<void> => store.delete(await remoteKey(url)),
     find: async (url: string): Promise<Option<RemoteRecord>> =>
       decode(remoteSchema, await store.get(await remoteKey(url))).filter(
         (record) => record.url === url && !lapsed(record.keepUntil),
@@ -410,7 +409,10 @@ export const createRecords = (store: TokenStore) => {
     pending,
     refreshed,
     remote,
-    remoteFailures,
+    /** When a fetch of a URL last failed. */
+    remoteFailed: remoteMoments(KEY.remoteFailed),
+    /** When the last fetch began that said a URL's answer no longer holds. */
+    remoteGone: remoteMoments(KEY.remoteGone),
     revocations,
     upstream,
     usedAssertions,
