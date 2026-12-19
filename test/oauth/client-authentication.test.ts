@@ -181,6 +181,13 @@ describe("a client_assertion that doesn't", () => {
     expect(await ask(hmac)).toContain("400 invalid_client")
   })
 
+  it.each(["ES384", "PS256", "EdDSA"])("is refused when signed with %s, even by the client's own key", async (alg) => {
+    const { answer, ask } = setup()
+    const signer = await makeSigner("other", alg)
+    answer.now = () => Response.json({ keys: [signer.publicJwk] })
+    expect(await ask(await sign({}, {}, signer))).toContain("400 invalid_client")
+  })
+
   it("is refused with a key it brings along", async () => {
     const { ask } = setup()
     const { publicJwk } = signers.stranger
