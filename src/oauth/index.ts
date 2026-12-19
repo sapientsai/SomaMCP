@@ -81,6 +81,7 @@ export const createAzureProvider = (config: AzureProviderConfig): OAuthAuthProvi
 export type { AcceptSignIn, SignInContext } from "./acceptance.js"
 export type { AccessTokenAnswer, AccessTokenClaims, AccessTokenUser } from "./accessClaims.js"
 export type { ClaimsPolicy } from "./claims.js"
+export type { ClientIdDocuments } from "./clientDocuments.js"
 export type { OAuthError } from "./errors.js"
 export type { AccessTokenKey, AccessTokenKeys, Jwks, PublicJwk } from "./keys.js"
 export { publicJwks } from "./keys.js"

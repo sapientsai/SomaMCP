@@ -179,6 +179,45 @@ const azure = createServer({
   version: "1.0.0",
 })
 
+/** A sign-in server that takes clients by their document, from this Worker's own stand-in for claude.ai. */
+const CLIENT_DOCUMENT = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+const documentAuth = createOAuthProxyProvider({
+  allowedRedirectUriPatterns: ["https://claude.ai/*"],
+  baseUrl: "https://documents.test",
+  clientIdDocuments: { allow: ["claude.ai"] },
+  consentRequired: false,
+  encryptionKey: "an-encryption-key-of-32-characters!",
+  fetch: (url, init) =>
+    url === CLIENT_DOCUMENT
+      ? Promise.resolve(
+          Response.json(
+            { client_id: url, client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] },
+            { headers: { "cache-control": "public, max-age=300" } },
+          ),
+        )
+      : url.startsWith("https://claude.ai/")
+        ? // A host that never answers, and a fetch that doesn't heed its signal.
+          new Promise<Response>(() => {})
+        : upstream(url, init),
+  jwtSigningKey: "a-signing-key-of-at-least-32-characters",
+  logger: { error: () => {}, warn: () => {} },
+  scopes: ["offline_access", "User.Read"],
+  store: createMemoryStore(),
+  upstream: {
+    authorizationEndpoint: "https://login.example/authorize",
+    clientId: "upstream-client",
+    clientSecret: "upstream-secret",
+    name: "Example",
+    tokenEndpoint: "https://login.example/token",
+  },
+})
+const documents = createServer({
+  auth: documentAuth,
+  enableDashboard: false,
+  name: "documents-worker",
+  version: "1.0.0",
+})
+
 const server = createServer({ auth, enableDashboard: false, name: "oauth-worker", version: "1.0.0" })
 
 server.addTool({
@@ -193,6 +232,7 @@ export default {
     const { host } = new URL(request.url)
     if (host === "check.test") return check(request)
     if (host === "accounts.test") return manage(request)
+    if (host === "documents.test") return documents.fetch(request, env, ctx)
     if (host === "steps.test") return steps.fetch(request, env, ctx)
     if (host === "registry.test") return registry.fetch(request, env, ctx)
     if (host === "gateway.test") return gateway.fetch(request, env, ctx)

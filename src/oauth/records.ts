@@ -4,8 +4,8 @@
 // stores, so a store it wrote reads here and the reverse, and a server moved off FastMCP
 // keeps every user signed in. test/node/oauth-compat.test.ts and
 // test/fixtures/fastmcp-4.22.10-oauth/xcheck.mjs hold it in place: change a field name or a
-// prefix here and they fail. `widen-declined:`, `revoked:`, `refreshed:` and `paused:` are
-// somamcp's own; FastMCP never wrote any of them.
+// prefix here and they fail. `widen-declined:`, `revoked:`, `refreshed:`, `paused:` and
+// `client-document:` are somamcp's own; FastMCP never wrote any of them.
 
 import { Option } from "functype"
 import { z } from "zod"
@@ -15,6 +15,7 @@ import type { TokenStore } from "./stores/types.js"
 
 const KEY = {
   client: "client:",
+  clientDocument: "client-document:",
   code: "code:",
   grant: "mapping:",
   paused: "paused:",
@@ -52,6 +53,28 @@ const clientSchema = z.object({
   redirectUris: z.array(z.string()),
   registeredAt: date,
   source: z.literal("cimd").optional(),
+})
+
+/**
+ * What a client ID metadata document said, when it was last fetched and passed its checks. FastMCP kept
+ * such a client under `client:`, with `source: "cimd"`; those are read only while `clientIdDocuments` is
+ * unset, and fetched anew once it is set.
+ */
+const clientDocumentSchema = z.object({
+  document: z.object({
+    authMethods: z.array(z.string()),
+    clientId: z.string(),
+    clientName: z.string().optional(),
+    clientUri: z.string().optional(),
+    grantTypes: z.array(z.string()),
+    jwks: z.object({ keys: z.array(z.record(z.string(), z.unknown())) }).optional(),
+    jwksUri: z.string().optional(),
+    redirectUris: z.array(z.string()),
+  }),
+  /** When to fetch it again. */
+  freshUntil: date,
+  /** When to stop falling back on it. */
+  keepUntil: date,
 })
 
 const upstreamTokensSchema = z.object({
@@ -131,6 +154,8 @@ const grantSchema = z.object({
   upstreamTokenKey: z.string(),
 })
 
+export type ClientDocument = z.infer<typeof clientDocumentSchema>["document"]
+type KeptDocument = z.infer<typeof clientDocumentSchema>
 export type RegisteredClient = z.infer<typeof clientSchema>
 export type UpstreamTokens = z.infer<typeof upstreamTokensSchema>
 export type PendingAuthorization = z.infer<typeof pendingSchema>
@@ -176,6 +201,41 @@ export const createRecords = (store: TokenStore) => {
     /** Kept for `ttl` seconds from now; saving it again starts the time over. */
     save: (client: RegisteredClient, ttl: number): Promise<void> =>
       store.save(`${KEY.client}${client.clientId}`, client, ttl),
+  }
+
+  // Hashed, because the disk store maps every unusual character to `_`: two URLs could share a file.
+  const documentKey = async (clientId: string): Promise<string> =>
+    `${KEY.clientDocument}${toHex(await sha256(clientId))}`
+
+  const findDocument = async (clientId: string): Promise<Option<KeptDocument>> =>
+    decode(clientDocumentSchema, await store.get(await documentKey(clientId))).filter(
+      (kept) => kept.document.clientId === clientId && !lapsed(kept.keepUntil),
+    )
+
+  const clientDocuments = {
+    delete: async (clientId: string): Promise<void> => store.delete(await documentKey(clientId)),
+    find: findDocument,
+    /** Puts off the next fetch by `seconds`, without keeping the document any longer. */
+    postpone: async (clientId: string, seconds: number): Promise<void> =>
+      (await findDocument(clientId)).foldAsync(
+        () => Promise.resolve(),
+        async (kept) =>
+          store.save(
+            await documentKey(clientId),
+            { ...kept, freshUntil: new Date(Date.now() + seconds * 1000) },
+            secondsUntil(kept.keepUntil),
+          ),
+      ),
+    /** Fresh for `fresh` seconds, and kept for `keep`. */
+    save: async (document: ClientDocument, { fresh, keep }: { fresh: number; keep: number }): Promise<void> => {
+      const now = Date.now()
+      const kept: KeptDocument = {
+        document,
+        freshUntil: new Date(now + fresh * 1000),
+        keepUntil: new Date(now + keep * 1000),
+      }
+      return store.save(await documentKey(document.clientId), kept, keep)
+    },
   }
 
   const pending = {
@@ -270,5 +330,16 @@ export const createRecords = (store: TokenStore) => {
     save: async (subject: string, at: Date): Promise<void> => store.save(await revokedKey(subject), at.toISOString()),
   }
 
-  return { clients, codes, declinedWidenings, grants, paused, pending, refreshed, revocations, upstream }
+  return {
+    clientDocuments,
+    clients,
+    codes,
+    declinedWidenings,
+    grants,
+    paused,
+    pending,
+    refreshed,
+    revocations,
+    upstream,
+  }
 }

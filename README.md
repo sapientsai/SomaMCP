@@ -511,6 +511,23 @@ const auth = createAzureProvider({
 })
 ```
 
+**Clients known by a document.** Instead of registering, a client can use an `https` URL as its `client_id`, where a JSON document says who it is and where it may return (a [client ID metadata document](https://www.ietf.org/archive/id/draft-ietf-oauth-client-id-metadata-document-03.html), or CIMD). Claude uses one when a server offers it, even beside registration, so it stops adding a client to your store for every new connection. Say whose documents to accept:
+
+```typescript
+const auth = createAzureProvider({
+  // ...
+  allowedRedirectUriPatterns: ["https://claude.ai/*", "http://localhost:*", "http://127.0.0.1:*"],
+  clientIdDocuments: { allow: ["claude.ai"] },
+})
+```
+
+- **`allow`** takes hosts, which match exactly and never their subdomains, and the URLs of single documents. Nothing else is fetched: `/oauth/authorize` is open to anyone, so without a list a stranger could have your server fetch any address. List only public hosts you trust to say who a client is.
+- **`allowedRedirectUriPatterns` still applies.** A redirect must be in the document and on your list. Claude Code's document names `http://localhost/callback` and `http://127.0.0.1/callback` with no port and listens on any, so for these clients the port is ignored on loopback.
+- **A document is kept** as long as its `Cache-Control` says, between 5 minutes and a day, and an hour when it says nothing. If it can't be fetched again, the last copy serves for another day. One that now says something unusable is refused at once, and the log says why.
+- **Only public clients, for now.** The document must allow the method `none`, and such a client must send no secret. Claude's does.
+- **Taking a host off the list** ends its clients' sessions at their next refresh, and `allow: []` ends them all. Unsetting the option only stops new sign-ins.
+- **Registration still works** beside it, for clients that need it.
+
 Behaviour to know about:
 
 - **Request bodies are capped at 64 KiB.** A registration, consent or token request over that gets a 413. An MCP request that fails authentication is read up to 64 KiB for its JSON-RPC id; past that, the 401 has a `null` id.
@@ -524,7 +541,7 @@ Behaviour to know about:
 - **Without `jwtSigningKey` or `encryptionKey`, a random key is generated per process**, so sign-ins and stored tokens do not survive a restart. The server warns at startup when `jwtSigningKey` is missing, and when `encryptionKey` is missing for a store you passed in.
 - **A value that will not decrypt is logged**, so a changed `encryptionKey` shows up in the logs instead of silently signing everyone out.
 
-Not supported: client ID metadata documents, passthrough mode (handing clients the provider's own tokens), GitHub or Google presets, and checking the provider's id token against its JWKS.
+Not supported: passthrough mode (handing clients the provider's own tokens), GitHub or Google presets, and checking the provider's id token against its JWKS.
 
 ### OAuth server on Workers (`somamcp/oauth`)
 

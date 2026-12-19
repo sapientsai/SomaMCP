@@ -190,6 +190,42 @@ describe("somamcp/oauth in workerd (no nodejs_compat)", () => {
     expect(await upstreamAt(second.access_token, b)).toBeNull()
   })
 
+  it("takes a client by its document, with no registration, and gives up on a host that never answers", async () => {
+    const at = async (path: string, init: RequestInit = {}): Promise<Response> =>
+      (await mf.dispatchFetch(`https://documents.test${path}`, { ...init, redirect: "manual" } as never)) as never
+    const client_id = "https://claude.ai/oauth/mcp-oauth-client-metadata"
+    const verifier = randomBytes(32).toString("base64url")
+    const authorizeAs = (id: string) =>
+      at(
+        `/oauth/authorize?${new URLSearchParams({
+          client_id: id,
+          code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+          code_challenge_method: "S256",
+          redirect_uri: CALLBACK,
+          response_type: "code",
+        })}`,
+      )
+    const provider = locationOf(await authorizeAs(client_id))
+    const back = locationOf(await at(`/oauth/callback?code=c&state=${provider.searchParams.get("state") ?? ""}`))
+    const issued = await at(
+      "/oauth/token",
+      form({
+        client_id,
+        code: back.searchParams.get("code") ?? "",
+        code_verifier: verifier,
+        grant_type: "authorization_code",
+      }),
+    )
+    expect(issued.status).toBe(200)
+    const { refresh_token } = (await issued.json()) as { refresh_token: string }
+    expect((await at("/oauth/token", form({ client_id, grant_type: "refresh_token", refresh_token }))).status).toBe(200)
+
+    expect((await authorizeAs("https://evil.example/client")).status).toBe(400)
+    const unfetched = await authorizeAs("https://claude.ai/missing")
+    expect(unfetched.status).toBe(503)
+    expect(unfetched.headers.get("location")).toBeNull()
+  })
+
   it("waits for an acceptSignIn that asks a registry, at sign-in and on refresh", async () => {
     const at = async (url: string, init: RequestInit = {}): Promise<Response> =>
       (await mf.dispatchFetch(url, { ...init, redirect: "manual" } as never)) as unknown as Response

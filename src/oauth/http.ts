@@ -245,6 +245,10 @@ export const createOAuthRoutes = (
                   code: field("code").orUndefined(),
                   codeVerifier: field("code_verifier").orUndefined(),
                   grantType: form.get("grant_type") ?? "",
+                  hasCredentials:
+                    basic.exists((b) => b.secret !== "") ||
+                    field("client_secret").isSome() ||
+                    field("client_assertion").isSome(),
                   refreshToken: field("refresh_token").orUndefined(),
                   resource: resourcesIn(form),
                   scope: field("scope").orUndefined(),

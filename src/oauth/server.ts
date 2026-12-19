@@ -7,13 +7,14 @@ import { type AcceptSignIn, createSignInCheck } from "./acceptance.js"
 import { type AccessTokenClaims, createClaimsSource } from "./accessClaims.js"
 import { createAuthorization } from "./authorization.js"
 import { type ClaimsPolicy, createClaimsCopier } from "./claims.js"
+import { type ClientIdDocuments, createClientDocuments } from "./clientDocuments.js"
 import { createClientRegistry, parseRedirectPatterns } from "./clients.js"
 import { createGrants } from "./grants.js"
 import { createJwtSigner } from "./jwt.js"
 import { type AccessTokenKeys, createKeySet } from "./keys.js"
 import { checkBaseUrl } from "./origin.js"
 import { createRecords } from "./records.js"
-import { canonicalResource, createResources } from "./resources.js"
+import { canonicalResource, createResources, sameResource } from "./resources.js"
 import { type AfterSignIn, createNextStep } from "./steps.js"
 import { isEncryptedStore } from "./stores/sealed.js"
 import type { TokenStore } from "./stores/types.js"
@@ -109,6 +110,15 @@ export type Lifetimes = {
  *   server throws otherwise.
  * - `claims` — which upstream claims to copy into issued tokens. Off by default: tools get the
  *   user from the session, and clients treat the token as opaque.
+ * - `clientIdDocuments` — accept clients known by a client ID metadata document: their `client_id` is an
+ *   https URL, and the JSON there says where they may return, so they never register. Claude prefers it
+ *   to registering when the server offers both. `allow` lists the hosts, such as `claude.ai`, or single
+ *   documents to accept, and nothing else is fetched. `allowedRedirectUriPatterns` still applies. A
+ *   document is fetched with `fetch`, and kept as its `Cache-Control` says, between 5 minutes and a
+ *   day; if it can't be fetched again, the last copy serves for another day. Needs
+ *   `authorizationResponseIss`. Creating the server throws on an entry that is neither a host nor a
+ *   document's URL. Taking one off the list, or `allow: []`, ends those clients' sessions at their next
+ *   refresh. Unset, no document is fetched.
  * - `consentRequired` — show the consent page before the provider's sign-in. Defaults to true.
  * - `encryptionKey` — encrypts the store's contents. Unset generates one per process, so
  *   stored tokens do not survive a restart; `false` stores them unencrypted.
@@ -154,6 +164,7 @@ export type OAuthProxyConfig = {
   authorizationResponseIss?: boolean
   baseUrl: string
   claims?: boolean | ClaimsPolicy
+  clientIdDocuments?: ClientIdDocuments
   consentRequired?: boolean
   encryptionKey?: string | false
   fetch?: (url: string, init: RequestInit) => Promise<Response>
@@ -183,6 +194,7 @@ export type OAuthProxyConfig = {
 type AuthorizationServerMetadata = {
   readonly authorization_endpoint: string
   readonly authorization_response_iss_parameter_supported?: boolean
+  readonly client_id_metadata_document_supported?: boolean
   readonly code_challenge_methods_supported: ReadonlyArray<string>
   readonly grant_types_supported: ReadonlyArray<string>
   readonly issuer: string
@@ -297,6 +309,16 @@ const checkSubject = (config: OAuthProxyConfig): void => {
     )
 }
 
+/**
+ * The draft makes `iss` on every redirect a must (§7), so a client can tell whose answer it got.
+ *
+ * @interop Refused when the server is created: the factory has no other way to report a bad config.
+ */
+const checkIssuerSent = (config: OAuthProxyConfig): void => {
+  if (config.clientIdDocuments !== undefined && config.authorizationResponseIss === false)
+    throw new Error("[somamcp/oauth] clientIdDocuments needs authorizationResponseIss, so leave that unset or true.")
+}
+
 /** `ownEndpoint` reads the MCP path this server is mounted at, once it is (resources.ts). */
 export const createAuthorizationServer = (
   config: OAuthProxyConfig,
@@ -326,6 +348,7 @@ export const createAuthorizationServer = (
   checkBaseUrl(config.baseUrl)
   checkSigningKey(config.jwtSigningKey)
   checkSubject(config)
+  checkIssuerSent(config)
   const keys = Option(config.accessTokenKeys).map(createKeySet)
   const redirectPatterns = redirectPatternsOrThrow(config.allowedRedirectUriPatterns)
   const allowPlainPkce = config.allowPlainPkce ?? false
@@ -366,6 +389,29 @@ export const createAuthorizationServer = (
       : platform.encrypt(plainStore, config.encryptionKey ?? generatedKey("encryptionKey"), logger)
 
   const records = createRecords(store)
+  const acceptSignIn = Option(config.acceptSignIn).map((accept) => createSignInCheck(accept, logger))
+  const afterSignIn = Option(config.afterSignIn).map((after) => createNextStep(after, logger))
+  const fetchOut = config.fetch ?? ((url: string, init: RequestInit) => fetch(url, init))
+  const upstream = createUpstream(config.upstream, {
+    defaultAccessTokenLifetime: lifetimes.accessToken,
+    fetch: fetchOut,
+    logger,
+  })
+  // Endpoints hang off the origin with one slash; the issuer stays `baseUrl` as given, trailing slash and all.
+  const endpoint = (path: string): string => `${config.baseUrl.replace(/\/+$/, "")}${path}`
+  const resources = createResources(config.baseUrl, resourcesOrThrow(config.resources), ownEndpoint)
+  const documents = Option(config.clientIdDocuments).map(({ allow }) =>
+    createClientDocuments(
+      {
+        allow,
+        fetch: fetchOut,
+        reserved: (url) =>
+          sameResource(url, config.baseUrl) || (config.resources ?? []).some((resource) => sameResource(resource, url)),
+      },
+      records,
+      logger,
+    ),
+  )
   const clients = createClientRegistry(
     records,
     redirectPatterns,
@@ -374,17 +420,8 @@ export const createAuthorizationServer = (
       unclaimed: unclaimedClient,
     },
     logger,
+    documents,
   )
-  const acceptSignIn = Option(config.acceptSignIn).map((accept) => createSignInCheck(accept, logger))
-  const afterSignIn = Option(config.afterSignIn).map((after) => createNextStep(after, logger))
-  const upstream = createUpstream(config.upstream, {
-    defaultAccessTokenLifetime: lifetimes.accessToken,
-    fetch: config.fetch ?? ((url, init) => fetch(url, init)),
-    logger,
-  })
-  // Endpoints hang off the origin with one slash; the issuer stays `baseUrl` as given, trailing slash and all.
-  const endpoint = (path: string): string => `${config.baseUrl.replace(/\/+$/, "")}${path}`
-  const resources = createResources(config.baseUrl, resourcesOrThrow(config.resources), ownEndpoint)
   const signer = createJwtSigner(
     config.baseUrl,
     config.jwtSigningKey ?? generatedKey("jwtSigningKey"),
@@ -459,6 +496,7 @@ export const createAuthorizationServer = (
   const metadata = (): AuthorizationServerMetadata => ({
     authorization_endpoint: endpoint("/oauth/authorize"),
     ...(sendIssuer ? { authorization_response_iss_parameter_supported: true } : {}),
+    ...(config.clientIdDocuments === undefined ? {} : { client_id_metadata_document_supported: true }),
     code_challenge_methods_supported: allowPlainPkce ? ["S256", "plain"] : ["S256"],
     grant_types_supported: ["authorization_code", "refresh_token"],
     issuer: config.baseUrl,

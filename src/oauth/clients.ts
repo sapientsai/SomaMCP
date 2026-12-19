@@ -4,6 +4,7 @@ import { Left, Option, Right, Try } from "functype"
 import { z } from "zod"
 
 import type { Logger } from "../types/server.js"
+import { clientFrom, type createClientDocuments, namesDocument } from "./clientDocuments.js"
 import { OAuthError } from "./errors.js"
 import type { Records, RegisteredClient } from "./records.js"
 import { randomHex, randomToken } from "./secrets.js"
@@ -125,6 +126,24 @@ export const isAllowedRedirectUri = (uri: string, patterns: ReadonlyArray<Redire
     .filter((url) => url.username === "" && url.password === "" && url.hash === "")
     .exists((url) => patterns.some((pattern) => matches(pattern, url)))
 
+/**
+ * Whether `uri` is `registered` but for its port, on loopback: a native client listens on whatever port it
+ * gets (RFC 8252 §7.3), and Claude Code's document names none.
+ */
+const isLoopbackTwin = (registered: string, uri: string): boolean =>
+  Try(() => [new URL(registered), new URL(uri)] as const)
+    .toOption()
+    .exists(
+      ([known, asked]) =>
+        known.protocol === "http:" &&
+        asked.protocol === "http:" &&
+        LOOPBACK_HOSTS.includes(asked.hostname) &&
+        known.hostname === asked.hostname &&
+        known.pathname === asked.pathname &&
+        known.search === asked.search &&
+        `${asked.username}${asked.password}${asked.hash}` === "",
+    )
+
 const optionalString = z.string().optional()
 
 const registrationSchema = z.object({
@@ -197,7 +216,11 @@ export const createClientRegistry = (
   patterns: ReadonlyArray<RedirectPattern>,
   lifetimes: ClientLifetimes,
   logger: Pick<Logger, "warn">,
+  documents: Option<ReturnType<typeof createClientDocuments>> = Option.none(),
 ) => {
+  /** The documents, when `clientId` is the URL of one and the server takes them. */
+  const documentsFor = (clientId: string) => documents.filter(() => namesDocument(clientId))
+
   const register = async (input: unknown): Promise<Either<OAuthError, RegistrationResponse>> => {
     const parsed = registrationSchema.safeParse(input)
     if (!parsed.success) {
@@ -252,20 +275,39 @@ export const createClientRegistry = (
     })
   }
 
-  /** Keep the client for `lifetimes.claimed` from now, after a completed sign-in or refresh. Nothing when it is gone. */
-  const use = async (clientId: string): Promise<Option<RegisteredClient>> => {
+  /**
+   * Keep the client for `lifetimes.claimed` from now, after a completed sign-in or refresh. Nothing when it
+   * is gone, or known by a document: how long that is kept is up to its own cache rules.
+   */
+  const use = async (clientId: string): Promise<void> => {
+    if (documentsFor(clientId).isSome()) return
     const client = await records.clients.find(clientId)
     await client.fold(
       () => Promise.resolve(),
       (found) => records.clients.save(found, lifetimes.claimed),
     )
-    return client
   }
+
+  const find = (clientId: string): Promise<Either<OAuthError, RegisteredClient>> =>
+    documentsFor(clientId).foldAsync(
+      async () => (await records.clients.find(clientId)).toEither(OAuthError.unknownClient(clientId)),
+      async (known) => (await known.find(clientId)).map(clientFrom),
+    )
 
   return {
     /** Whether the server's patterns allow `uri` now: a client registered under looser ones may not use it. */
     allows: (uri: string): boolean => isAllowedRedirectUri(uri, patterns),
-    find: (clientId: string): Promise<Option<RegisteredClient>> => records.clients.find(clientId),
+    find,
+    /** Whether `clientId` is the URL of a document, and the server takes them. */
+    hasDocument: (clientId: string): boolean => documentsFor(clientId).isSome(),
+    /** Whether `client` registered `uri`, or lists it in its document. */
+    lists: (client: RegisteredClient, uri: string): boolean =>
+      client.redirectUris.includes(uri) ||
+      (documentsFor(client.clientId).isSome() &&
+        client.redirectUris.some((registered) => isLoopbackTwin(registered, uri))),
+    /** Why a client known by a document may no longer use what it holds, if it may not. Fetches nothing. */
+    refusal: (clientId: string): Option<OAuthError> =>
+      documentsFor(clientId).flatMap((known) => known.refusal(clientId)),
     register,
     use,
   }

@@ -10,6 +10,12 @@ export type OAuthError =
   | { readonly _tag: "InvalidRequest"; readonly reason: string }
   /** The `client_id` is not one this server issued. */
   | { readonly _tag: "UnknownClient"; readonly clientId: string }
+  /** The `client_id` is a URL, and the server won't take it, or the document there, for a client. */
+  | { readonly _tag: "ClientDocumentRefused"; readonly reason: string }
+  /** The document at the `client_id` couldn't be fetched just now, and there is no earlier copy. */
+  | { readonly _tag: "ClientDocumentUnavailable" }
+  /** The client proved who it is in a way it can't, such as with a secret when its document says `none`. */
+  | { readonly _tag: "ClientNotAuthenticated"; readonly reason: string }
   /** A code, refresh token or PKCE verifier that is invalid, expired, spent, or someone else's. */
   | { readonly _tag: "InvalidGrant"; readonly reason: string }
   /** The `resource` (RFC 8707) is missing, repeated, not on the server's list, or not what the sign-in is for. */
@@ -32,6 +38,9 @@ export type OAuthError =
   | { readonly _tag: "StepFailed" }
 
 export const OAuthError = {
+  clientDocumentRefused: (reason: string): OAuthError => ({ _tag: "ClientDocumentRefused", reason }),
+  clientDocumentUnavailable: (): OAuthError => ({ _tag: "ClientDocumentUnavailable" }),
+  clientNotAuthenticated: (reason: string): OAuthError => ({ _tag: "ClientNotAuthenticated", reason }),
   invalidGrant: (reason: string): OAuthError => ({ _tag: "InvalidGrant", reason }),
   invalidMetadata: (reason: string): OAuthError => ({ _tag: "InvalidClientMetadata", reason }),
   invalidRequest: (reason: string): OAuthError => ({ _tag: "InvalidRequest", reason }),
@@ -72,6 +81,11 @@ export const toWireError = (error: OAuthError): WireError => {
         "invalid_client",
         "This client is not registered with the server, or its registration lapsed. Remove the server from your MCP client and add it again.",
       )
+    case "ClientDocumentRefused":
+    case "ClientNotAuthenticated":
+      return wire("invalid_client", error.reason)
+    case "ClientDocumentUnavailable":
+      return wire("server_error", "The server could not fetch the client's document. Try again.", 503)
     case "InvalidGrant":
       return wire("invalid_grant", error.reason)
     case "InvalidTarget":

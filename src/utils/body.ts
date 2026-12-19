@@ -25,13 +25,16 @@ const readAll = async (
 }
 
 /**
- * A request's body as text, or none when it is over `limit` bytes or cannot be read.
+ * A request's or response's body as text, or none when it is over `limit` bytes or cannot be read.
  * A declared `Content-Length` over the limit is refused without reading.
  */
-export const readBoundedText = async (request: Request, limit: number): Promise<Option<string>> => {
-  const declared = Option(request.headers.get("content-length")).map(Number)
+export const readBoundedText = async (
+  message: Pick<Request | Response, "body" | "headers">,
+  limit: number,
+): Promise<Option<string>> => {
+  const declared = Option(message.headers.get("content-length")).map(Number)
   if (declared.exists((length) => length > limit)) return Option.none()
-  return Option(request.body).fold(
+  return Option(message.body).fold(
     () => Promise.resolve(Option("")),
     (body) =>
       // getReader() throws on a locked or consumed stream; keep that inside the chain.
