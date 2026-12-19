@@ -694,7 +694,7 @@ const server = createServer({ name: "my-server", version: "1.0.0", auth, dashboa
 server.addRoute({
   method: "GET",
   path: "/dashboard/mine",
-  protected: access, // on every page, so none depends on the dashboard being enabled
+  protected: access, // on every page: this guard can't notice a page added before it
   handler: (c) => c.json({ email: c.get("email") }),
 })
 ```

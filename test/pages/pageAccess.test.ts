@@ -570,6 +570,18 @@ describe("dashboardAccess with the built-in dashboard off", () => {
     expect(await page.json()).toEqual({ viewer: { user: "alice" } })
   })
 
+  it("refuses a page access that overlaps it, as with the dashboard on", () => {
+    const server = build(pages())
+    expect(() => {
+      server.addRoute({
+        handler: (c) => c.text("x"),
+        method: "GET",
+        path: "/dashboard/admin/x",
+        protected: pages("/dashboard/admin"),
+      })
+    }).toThrow(/overlaps/)
+  })
+
   it("guards the guard's own path when that isn't /dashboard", async () => {
     const server = build(pages("/reports"))
     server.addRoute({ handler: (c) => c.text("x"), method: "GET", path: "/reports/q1" })
