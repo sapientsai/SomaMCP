@@ -5,7 +5,7 @@
 import type { Either } from "functype"
 import { Left, Option, Right, Try } from "functype"
 
-import { readBoundedText } from "../utils/body.js"
+import { readBounded } from "../utils/body.js"
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>
 
@@ -38,8 +38,12 @@ const read = async (response: Response, maxBytes: number): Promise<Either<Remote
     const transient = response.status >= 500 || response.status === 429 || response.status === 408
     return notRetrieved(`it answered with status ${response.status}`, transient)
   }
-  return (await readBoundedText(response, maxBytes)).fold(
-    () => Left<RemoteProblem, RemoteJson>({ _tag: "Unusable", reason: `it is over ${maxBytes} bytes or unreadable` }),
+  return (await readBounded(response, maxBytes)).fold(
+    (problem) =>
+      problem === "too large"
+        ? Left<RemoteProblem, RemoteJson>({ _tag: "Unusable", reason: `it is over ${maxBytes} bytes` })
+        : // Cut off partway, which says nothing about the document.
+          notRetrieved("the connection dropped", true),
     (text) =>
       Try(() => JSON.parse(text) as unknown).fold(
         () => Left<RemoteProblem, RemoteJson>({ _tag: "Unusable", reason: "it is not JSON" }),

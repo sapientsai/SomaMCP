@@ -190,7 +190,10 @@ export const createRecords = (store: TokenStore) => {
   // No cache in front: a client lasts as long as the store keeps it, and every instance sees the same.
   const clients = {
     find: async (clientId: string): Promise<Option<RegisteredClient>> => {
-      const stored = decode(clientSchema, await store.get(`${KEY.client}${clientId}`))
+      // The id is compared because the disk store writes `https://x` and `https_//x` to one file.
+      const stored = decode(clientSchema, await store.get(`${KEY.client}${clientId}`)).filter(
+        (client) => client.clientId === clientId,
+      )
       // Only clients FastMCP fetched from a metadata document have an expiresAt; this server never writes one.
       if (stored.exists((client) => client.expiresAt !== undefined && lapsed(client.expiresAt))) {
         await store.delete(`${KEY.client}${clientId}`)
