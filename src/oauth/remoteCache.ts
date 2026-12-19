@@ -7,7 +7,7 @@ import { Left, type Option, Right, Try } from "functype"
 
 import type { Logger } from "../types/server.js"
 import { OAuthError as Errors, type OAuthError } from "./errors.js"
-import type { Records } from "./records.js"
+import type { Records, RemoteRecord } from "./records.js"
 import { type Fetch, fetchJson, type RemoteProblem } from "./remote.js"
 
 const MAX_BYTES = 64 * 1024
@@ -52,7 +52,28 @@ export const createRemoteCache = (fetch: Fetch, records: Records, logger: Pick<L
       return Left(Errors.assertionUnchecked())
     }
 
-    const failed = (problem: RemoteProblem): Promise<Either<OAuthError, A>> =>
+    /** What another request stored while this one was asking, if any did. */
+    const storedSince = async (): Promise<Option<RemoteRecord>> =>
+      (await records.remote.find(url)).filter(
+        (record) => !kept.exists(({ askedAt }) => askedAt.getTime() === record.askedAt.getTime()),
+      )
+
+    const failed = async (problem: RemoteProblem): Promise<Either<OAuthError, A>> =>
+      (await storedSince()).foldAsync<Either<OAuthError, A>>(
+        () => fallBack(problem),
+        // Newer than this failure, so it stays: writing over it would bring back keys it replaced.
+        (record) =>
+          Promise.resolve(
+            read(record.body)
+              .filter(() => record.freshUntil.getTime() > Date.now())
+              .fold(
+                () => unavailable(problem.reason),
+                (value) => Right<OAuthError, A>(value),
+              ),
+          ),
+      )
+
+    const fallBack = (problem: RemoteProblem): Promise<Either<OAuthError, A>> =>
       last
         .filter(
           ({ record }) =>

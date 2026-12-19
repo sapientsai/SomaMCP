@@ -13,6 +13,7 @@ import type { AccessTokenClaims, AccessTokenUser } from "../../src/oauth/accessC
 import type { AccessTokenKey } from "../../src/oauth/keys.js"
 import type { OAuthProxyConfig } from "../../src/oauth/server.js"
 import { createMemoryStore } from "../../src/oauth/stores/memory.js"
+import type { TokenStore } from "../../src/oauth/stores/types.js"
 import { BASE, CALLBACK, json, pkcePair, TOKEN, upstreamTokens } from "../node/oauth/harness.js"
 
 const GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer"
@@ -99,6 +100,16 @@ const directory: AccessTokenClaims = (user) => {
   return typeof email === "string" && email.toLowerCase() === "pat@example.test"
     ? { claims: { preferred_username: "pat", roles: ["reader", "writer"], sub: "person-7" } }
     : { refuse: "You have no account here." }
+}
+
+/** Fake `setTimeout`, with `AbortSignal.timeout` on the same clock: vitest leaves that one real. */
+const fakeTimers = () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms)
+    return controller.signal
+  })
 }
 
 type Answer = () => Promise<Response> | Response
@@ -500,19 +511,184 @@ describe("the hook", () => {
     expect(logger.error).toHaveBeenCalled()
   })
 
-  it("has until 8 seconds are up, with everything before it", async () => {
-    const limits: number[] = []
-    const real = AbortSignal.timeout.bind(AbortSignal)
-    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-      limits.push(ms)
-      // A hundredth of the wait, so the test needn't sit it out.
-      return real(ms === 8_000 ? 80 : ms)
+  it("has until 8 seconds are up, with everything before it, and the log names the step it was in", async () => {
+    fakeTimers()
+    const limits = vi.spyOn(globalThis, "setTimeout")
+    const asked = Promise.withResolvers<void>()
+    const { exchange, logger } = setup({
+      accessTokenClaims: () => {
+        asked.resolve()
+        return new Promise(() => {})
+      },
     })
-    const { exchange, logger } = setup({ accessTokenClaims: () => new Promise(() => {}) })
-    expect((await exchange()).said).toContain("503 server_error")
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("took over 8 seconds"))
-    // Each of the four fetches got 2 seconds, inside the 8.
-    expect(limits).toEqual([8_000, 2_000, 2_000, 2_000, 2_000])
+    const answer = exchange()
+    await asked.promise
+    // Each of the four fetches got 2 seconds, inside the 8, and gave them back.
+    expect(limits.mock.calls.map(([, ms]) => ms)).toEqual([8_000, 2_000, 2_000, 2_000, 2_000])
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(7_999)
+    expect(logger.error).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await answer).said).toContain("503 server_error")
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(
+        /took over 8 seconds, so it was given up\. It was still in accessTokenClaims \(\d+ ms\), after client authentication \(\d+ ms\), checking the assertion with its issuer's keys \(\d+ ms\)\.$/,
+      ),
+    )
+  })
+
+  it("names the step when the store, and not the hook, is what hangs", async () => {
+    fakeTimers()
+    const asked = Promise.withResolvers<void>()
+    // The client's own assertion is recorded first, and then the person's hangs.
+    const add = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(true)
+      .mockImplementation(() => {
+        asked.resolve()
+        return new Promise(() => {})
+      })
+    const { exchange, logger } = setup({ store: { ...createMemoryStore(), add } })
+    const answer = exchange()
+    await asked.promise
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect((await answer).said).toContain("503 server_error")
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("still in recording the assertion as used ("),
+    )
+  })
+
+  it.each<[string, AccessTokenClaims]>([
+    ["throws", () => Promise.reject(new Error("directory down"))],
+    ["gives no sub", () => ({ claims: {} })],
+    ["refuses", () => ({ refuse: "Not yet." })],
+  ])("leaves the assertion good for another try when the hook %s", async (_name, failing) => {
+    const hook = vi.fn<AccessTokenClaims>(directory).mockImplementationOnce(failing)
+    const { exchange } = setup({ accessTokenClaims: hook })
+    const assertion = await identity()
+    expect((await exchange({}, { assertion })).status).not.toBe(200)
+    expect((await exchange({}, { assertion })).status).toBe(200)
+    expect((await exchange({}, { assertion })).said).toContain("it was already used")
+  })
+
+  it("leaves the assertion good for another try when the hook answers after the give-up", async () => {
+    fakeTimers()
+    const asked = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<void>()
+    const hook = vi.fn<AccessTokenClaims>(directory).mockImplementationOnce(async (user) => {
+      asked.resolve()
+      await late.promise
+      return directory(user)
+    })
+    const store = createMemoryStore()
+    const add = vi.spyOn(store, "add" as never)
+    const { exchange } = setup({ accessTokenClaims: hook, store })
+    const assertion = await identity()
+    const answer = exchange({}, { assertion })
+    await asked.promise
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect((await answer).said).toContain("503 server_error")
+    late.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    // Only the client's own proof was recorded.
+    expect(add).toHaveBeenCalledOnce()
+    expect((await exchange({}, { assertion })).status).toBe(200)
+  })
+
+  it("leaves the assertion good for another try when the store answers after the give-up", async () => {
+    fakeTimers()
+    const asked = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<void>()
+    const store = createMemoryStore()
+    const add = vi
+      .fn<NonNullable<TokenStore["add"]>>(async (...args) => (await store.add?.(...args)) === true)
+      .mockImplementationOnce(async (...args) => (await store.add?.(...args)) === true)
+      .mockImplementationOnce(async (...args) => {
+        asked.resolve()
+        await late.promise
+        return (await store.add?.(...args)) === true
+      })
+    const deleted = Promise.withResolvers<void>()
+    const { exchange } = setup({
+      store: { ...store, add, delete: (key) => store.delete(key).then(() => deleted.resolve()) },
+    })
+    const assertion = await identity()
+    const answer = exchange({}, { assertion })
+    await asked.promise
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect((await answer).said).toContain("503 server_error")
+    late.resolve()
+    await deleted.promise
+    expect((await exchange({}, { assertion })).status).toBe(200)
+    expect((await exchange({}, { assertion })).said).toContain("it was already used")
+  })
+
+  it("can't get two tokens for one assertion by running past its last moment", async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] })
+    const turns = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const asked = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const count = { now: 0 }
+    const { exchange } = setup({
+      accessTokenClaims: async (user) => {
+        const turn = count.now++
+        asked[turn]?.resolve()
+        await turns[turn]?.promise
+        return directory(user)
+      },
+    })
+    // Dead, skew included, two seconds from now.
+    const assertion = await identity({ exp: now() - 58, iat: now() - 100, nbf: now() - 100 })
+    const answers = [exchange({}, { assertion }), exchange({}, { assertion })]
+    await Promise.all(asked.map(({ promise }) => promise))
+    vi.setSystemTime(Date.now() + 3_000)
+    turns[0]?.resolve()
+    const first = await Promise.race(answers)
+    expect(first.status).toBe(200)
+    vi.setSystemTime(Date.now() + 4_000)
+    turns[1]?.resolve()
+    expect((await Promise.all(answers)).map(({ status }) => status).sort()).toEqual([200, 400])
+  })
+
+  it("is not asked once the exchange was given up", async () => {
+    fakeTimers()
+    const reading = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<void>()
+    const store = createMemoryStore()
+    const { exchange, seen } = setup({
+      store: {
+        ...store,
+        // The last thing read before the hook: the issuer's keys.
+        save: async (key, value, ttl) => {
+          await store.save(key, value, ttl)
+          if ((value as { url?: string }).url !== "https://identity.example/keys") return
+          reading.resolve()
+          await late.promise
+        },
+      },
+    })
+    const answer = exchange()
+    await reading.promise
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect((await answer).said).toContain("503 server_error")
+    late.resolve()
+    // Time enough to check the signature and go on to the hook, if it would.
+    vi.useRealTimers()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(seen).toEqual([])
+  })
+
+  // It once logged that it gave up 8 seconds after every exchange, however fast (#166).
+  it.each<[string, Record<string, string>, string]>([
+    ["succeeds", {}, "200 ok"],
+    ["is refused", { client_assertion: "not-a-jwt" }, "400 invalid_client"],
+  ])("leaves no timer, and logs nothing later, when the exchange %s in time", async (_name, fields, said) => {
+    fakeTimers()
+    const { exchange, logger } = setup()
+    expect((await exchange({}, fields)).said).toContain(said)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(logger.warn).not.toHaveBeenCalled()
   })
 })
 

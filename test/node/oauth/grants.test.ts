@@ -488,6 +488,25 @@ describe("refreshing", () => {
     expect((await refreshWith(server, clientId, tokens.refresh_token ?? "")).isRight()).toBe(true)
   })
 
+  it("puts the refresh token back when the provider hangs and the fetch ignores its signal", async () => {
+    const { provider, server } = setup({
+      upstream: {
+        authorizationEndpoint: "https://login.example/authorize",
+        clientId: "c",
+        clientSecret: "s",
+        name: "Example",
+        timeoutMs: 250,
+        tokenEndpoint: "https://login.example/token",
+      },
+    })
+    const { client_id } = await register(server)
+    const { refresh_token } = await issueTokens(server, client_id)
+    const refresh = () => server.token({ clientId: client_id, grantType: "refresh_token", refreshToken: refresh_token })
+    provider.queue(() => new Promise(() => {}))
+    expect(wire(await refresh()).description).toContain("did not answer in time")
+    expect(right(await refresh()).access_token).toEqual(expect.any(String))
+  })
+
   it("puts a failed refresh token back with the lifetime it had left, not a fresh one", async () => {
     vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ["Date"] })
     const { clientId, provider, saves, server, tokens } = await signedIn({ lifetimes: { refreshToken: 600 } })

@@ -26,7 +26,7 @@ import { Left, Option, Right, Try } from "functype"
 
 import type { SignInCheck } from "./acceptance.js"
 import type { ClaimsOutcome, ClaimsSource } from "./accessClaims.js"
-import { within } from "./budget.js"
+import { createSteps, type Run, within } from "./budget.js"
 import { idTokenClaims } from "./claims.js"
 import type { ClientAssertion, ClientAuthentication } from "./clientAuthentication.js"
 import type { ClientRegistry } from "./clients.js"
@@ -330,6 +330,7 @@ export const createGrants = (
   const exchangeAssertion = async (
     grant: AssertionGrant,
     request: TokenRequest,
+    run: Run,
   ): Promise<Either<OAuthError, TokenResponse>> =>
     (await authenticate(request.clientId, request)).foldAsync<Either<OAuthError, TokenResponse>>(
       (problem) => Left(problem),
@@ -343,7 +344,7 @@ export const createGrants = (
                   "This grant is for a client with a metadata document that authenticates with private_key_jwt.",
                 ),
               ),
-            (document) => grant.exchange(request, document),
+            (document) => grant.exchange(request, document, run),
           ),
     )
 
@@ -808,13 +809,19 @@ export const createGrants = (
       .filter(() => request.grantType === JWT_BEARER)
       .foldAsync<Either<OAuthError, TokenResponse>>(
         () => Left(Errors.unsupportedGrantType(request.grantType)),
-        ({ grant }) =>
-          within(exchangeAssertion(grant, request), EXCHANGE_MS, () => {
-            logger.error(
-              `[somamcp/oauth] an identity assertion took over ${EXCHANGE_MS / 1000} seconds, so it was given up.`,
-            )
-            return Errors.assertionUnchecked()
-          }),
+        ({ grant }) => {
+          const steps = createSteps("client authentication")
+          return within(
+            (signal) => exchangeAssertion(grant, request, { signal, steps }),
+            EXCHANGE_MS,
+            () => {
+              logger.error(
+                `[somamcp/oauth] an identity assertion took over ${EXCHANGE_MS / 1000} seconds, so it was given up. It was still in ${steps.toString()}.`,
+              )
+              return Errors.assertionUnchecked()
+            },
+          )
+        },
       )
   }
 

@@ -13,6 +13,7 @@ import { decodeJwt, type JSONWebKeySet, type JWTPayload } from "jose"
 import type { Logger } from "../types/server.js"
 import type { AssertionClaimsSource } from "./accessClaims.js"
 import { type Assertion, readKeySet, verifyAssertion } from "./assertions.js"
+import type { Run } from "./budget.js"
 import { OAuthError as Errors, type OAuthError } from "./errors.js"
 import type { JwtSigner } from "./jwt.js"
 import type { ClientDocument, Records } from "./records.js"
@@ -29,6 +30,12 @@ const ASSERTION_TYPE = "oauth-id-jag+jwt"
 
 /** In seconds. Claude sends a new assertion when the token expires. */
 const LIFETIME = 3_600
+
+/**
+ * In seconds: how long a used assertion is remembered past the last moment it could pass. The hook runs between
+ * the check and the record, so a copy that passed in time can come to be recorded up to 8 seconds after.
+ */
+const REMEMBERED_AFTER = 60
 
 /** For each fetch of an issuer's documents. */
 export const FETCH_MS = 2_000
@@ -165,13 +172,30 @@ export const createAssertionGrant = (
 
   /** The last check: an assertion that failed another one can still be used. */
   const useOnce = async (issuer: string, { deadUntil, jti }: Assertion): Promise<Option<OAuthError>> =>
-    (await Try.fromPromise(records.usedAssertions.claim({ jti, kind: "identity", signer: issuer }, deadUntil))).fold(
+    (
+      await Try.fromPromise(
+        records.usedAssertions.claim(
+          { jti, kind: "identity", signer: issuer },
+          new Date(deadUntil.getTime() + REMEMBERED_AFTER * 1000),
+        ),
+      )
+    ).fold(
       (error) => {
         logger.error("[somamcp/oauth] could not record an assertion as used, so it was refused:", error)
         return Option(Errors.assertionUnchecked())
       },
       (isFirst) => (isFirst ? Option.none<OAuthError>() : Option(refuse("it was already used"))),
     )
+
+  /** For an assertion this exchange used up after its client was told to try again. */
+  const giveBack = async (issuer: string, { jti }: Assertion): Promise<Either<OAuthError, AssertionToken>> => {
+    const released = await Try.fromPromise(records.usedAssertions.release({ jti, kind: "identity", signer: issuer }))
+    released.fold(
+      (error) => logger.warn("[somamcp/oauth] an assertion that got no token stays marked as used:", error),
+      () => undefined,
+    )
+    return Left(Errors.assertionUnchecked())
+  }
 
   const issue = async (
     claims: Readonly<Record<string, unknown>>,
@@ -191,16 +215,20 @@ export const createAssertionGrant = (
     return { access_token: token, expires_in: lifetime, scope: scope.join(" "), token_type: "Bearer" }
   }
 
-  /** After the assertion checks out: whom the hook says it is for, then the token. */
+  /**
+   * After the assertion checks out: whom the hook says it is for, then the token. The assertion is used up only
+   * when a token is about to be issued, so a client told to try again can send the same one.
+   */
   const answer = async (
     assertion: Assertion,
     issuer: string,
     client: ClientDocument,
     audience: string,
     scope: ReadonlyArray<string>,
+    { signal, steps }: Run,
   ): Promise<Either<OAuthError, AssertionToken>> => {
-    const spent = await useOnce(issuer, assertion)
-    if (spent.isSome()) return Left(spent.getOrElse(() => Errors.assertionUnchecked()))
+    if (signal.aborted) return Left(Errors.assertionUnchecked())
+    steps.enter("accessTokenClaims")
     return (
       await claimsFor({ claims: assertion.claims, clientId: client.clientId, issuer, resource: audience })
     ).foldAsync<Either<OAuthError, AssertionToken>>(
@@ -211,23 +239,35 @@ export const createAssertionGrant = (
           logger.error("[somamcp/oauth] nothing was issued: accessTokenClaims gave no sub for an identity assertion.")
           return Left(Errors.signInUnchecked())
         }
-        return Right(
-          await issue(
-            outcome.access.getOrElse(() => ({})),
-            audience,
-            client.clientId,
-            scope,
-          ),
+        if (signal.aborted) return Left(Errors.assertionUnchecked())
+        steps.enter("recording the assertion as used")
+        return (await useOnce(issuer, assertion)).foldAsync<Either<OAuthError, AssertionToken>>(
+          async () => {
+            // The time ran out while the store was writing.
+            if (signal.aborted) return giveBack(issuer, assertion)
+            steps.enter("signing the token")
+            return Right(
+              await issue(
+                outcome.access.getOrElse(() => ({})),
+                audience,
+                client.clientId,
+                scope,
+              ),
+            )
+          },
+          (spent) => Promise.resolve(Left(spent)),
         )
       },
     )
   }
 
-  /** The token for `request`, from a client that has proved who it is. */
+  /** The token for `request`, from a client that has proved who it is. Tells `run` how far it has got. */
   const exchange = async (
     request: AssertionRequest,
     client: ClientDocument,
+    run: Run,
   ): Promise<Either<OAuthError, AssertionToken>> => {
+    run.steps.enter("checking the assertion with its issuer's keys")
     const token = request.assertion ?? ""
     if (token === "") return Left(Errors.invalidRequest("The request needs an assertion."))
     const unverified = Try(() => decodeJwt(token)).toOption()
@@ -255,7 +295,7 @@ export const createAssertionGrant = (
                   )
                   .foldAsync<Either<OAuthError, AssertionToken>>(
                     (problem) => Left(problem),
-                    ({ audience, scope }) => answer(assertion, entry.issuer, client, audience, scope),
+                    ({ audience, scope }) => answer(assertion, entry.issuer, client, audience, scope, run),
                   ),
               (problem) => Left(problem),
             ),
