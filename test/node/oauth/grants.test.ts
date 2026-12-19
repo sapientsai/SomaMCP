@@ -425,7 +425,8 @@ describe("refreshing", () => {
   })
 
   it("lets exactly one of several concurrent refreshes through", async () => {
-    const { clientId, server, tokens } = await signedIn()
+    // With the retry window, one held up until the winner is done gets the winner's answer again.
+    const { clientId, server, tokens } = await signedIn({ refreshRetryWindow: 0 })
     const results = await Promise.all(
       Array.from({ length: 6 }, () => refreshWith(server, clientId, tokens.refresh_token ?? "")),
     )
