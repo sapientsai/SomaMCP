@@ -178,7 +178,11 @@ export const createGrants = (
     const issued = await signer.issue({
       audience,
       clientId,
-      extraClaims: proved && use === "refresh" ? { ...extra.getOrElse(() => ({})), ...PROVED } : extra.orUndefined(),
+      extraClaims:
+        use === "refresh"
+          ? // Set either way, so a claim copied from the provider under this name can't stand in for it.
+            { ...extra.getOrElse(() => ({})), client_auth: proved ? PROVED.client_auth : undefined }
+          : extra.orUndefined(),
       lifetime,
       scope: tokens.scope,
       use,
@@ -661,15 +665,11 @@ export const createGrants = (
           () => Right(undefined),
           (problem) => Left(problem),
         )
-    return (await authenticate(clientId, request)).flatMap((document) =>
-      document.fold<Either<OAuthError, void>>(
-        // No document to go by, since `clientIdDocuments` was unset, so no way to check a proof either.
-        () =>
-          proved
-            ? Left(Errors.clientNotAuthenticated("This server can no longer check who this client is. Sign in again."))
-            : Right(undefined),
-        () => Right(undefined),
-      ),
+    return (await authenticate(clientId, request)).flatMap(() =>
+      // Let through without a proof: the document, or this server, no longer asks for one, or can't be asked.
+      proved && !provedBy(clientId, request)
+        ? Left(Errors.clientNotAuthenticated("This server can no longer check who this client is. Sign in again."))
+        : Right(undefined),
     )
   }
 

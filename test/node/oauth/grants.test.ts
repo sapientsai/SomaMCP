@@ -1433,6 +1433,16 @@ describe("revokeUser", () => {
   const refreshWith = (server: TestServer, clientId: string, refreshToken: string) =>
     server.token({ clientId, grantType: "refresh_token", refreshToken })
 
+  it("takes no claim of the provider's for the mark of a client that proved itself", async () => {
+    const { clientId, server, tokens } = await signedIn(
+      { claims: true },
+      { client_auth: "private_key_jwt", sub: "user-1" },
+    )
+    expect(readClaims(tokens.access_token).orThrow().client_auth).toBe("private_key_jwt")
+    expect(readClaims(tokens.refresh_token ?? "").orThrow()).not.toHaveProperty("client_auth")
+    expect((await refreshWith(server, clientId, tokens.refresh_token ?? "")).isRight()).toBe(true)
+  })
+
   it("stops the access token at once, and the refresh token without asking the provider", async () => {
     const { clientId, provider, server, tokens } = await signedIn()
     expect((await server.resolve(tokens.access_token)).isSome()).toBe(true)

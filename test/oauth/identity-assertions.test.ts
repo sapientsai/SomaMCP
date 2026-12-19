@@ -673,20 +673,29 @@ describe("the ordinary sign-in of a client whose document has private_key_jwt", 
   })
 
   it("uses the proof when the document offers none as well", async () => {
-    const { pages, post, signIn } = setup()
+    const store = createMemoryStore()
+    const { pages, post, signIn } = setup({ store })
     const both = "https://claude.ai/both"
-    pages.set(both, () =>
+    const page = () =>
       json({
         client_id: both,
         jwks_uri: "https://claude.ai/jwks",
         redirect_uris: [CALLBACK],
         token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
-      }),
-    )
+      })
+    pages.set(both, page)
     const request = await signIn(both)
     expect((await post(request)).said).toContain("400 invalid_client")
     const client_assertion = await proof({ iss: both, sub: both })
-    expect((await post({ ...request, client_assertion, client_assertion_type: ASSERTION_TYPE })).status).toBe(200)
+    const issued = await post({ ...request, client_assertion, client_assertion_type: ASSERTION_TYPE })
+    expect(issued.status).toBe(200)
+    // Settling on none later doesn't open a token that was got with a proof.
+    const refresh = { client_id: both, grant_type: "refresh_token", refresh_token: issued.body.refresh_token }
+    const off = setup({ identityAssertions: undefined, store })
+    off.pages.set(both, page)
+    expect((await off.post(refresh)).said).toContain("400 invalid_client")
+    const again = { client_assertion: await proof({ iss: both, sub: both }), client_assertion_type: ASSERTION_TYPE }
+    expect((await post({ ...refresh, ...again })).status).toBe(200)
   })
 
   it("changes nothing for a public client, or a registered one", async () => {
