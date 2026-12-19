@@ -31,6 +31,12 @@ const ASSERTION_TYPE = "oauth-id-jag+jwt"
 /** In seconds. Claude sends a new assertion when the token expires. */
 const LIFETIME = 3_600
 
+/**
+ * In seconds: how long a used assertion is remembered past the last moment it could pass. The hook runs between
+ * the check and the record, so a copy that passed in time can come to be recorded up to 8 seconds after.
+ */
+const REMEMBERED_AFTER = 60
+
 /** For each fetch of an issuer's documents. */
 export const FETCH_MS = 2_000
 
@@ -166,13 +172,30 @@ export const createAssertionGrant = (
 
   /** The last check: an assertion that failed another one can still be used. */
   const useOnce = async (issuer: string, { deadUntil, jti }: Assertion): Promise<Option<OAuthError>> =>
-    (await Try.fromPromise(records.usedAssertions.claim({ jti, kind: "identity", signer: issuer }, deadUntil))).fold(
+    (
+      await Try.fromPromise(
+        records.usedAssertions.claim(
+          { jti, kind: "identity", signer: issuer },
+          new Date(deadUntil.getTime() + REMEMBERED_AFTER * 1000),
+        ),
+      )
+    ).fold(
       (error) => {
         logger.error("[somamcp/oauth] could not record an assertion as used, so it was refused:", error)
         return Option(Errors.assertionUnchecked())
       },
       (isFirst) => (isFirst ? Option.none<OAuthError>() : Option(refuse("it was already used"))),
     )
+
+  /** For an assertion this exchange used up after its client was told to try again. */
+  const giveBack = async (issuer: string, { jti }: Assertion): Promise<Either<OAuthError, AssertionToken>> => {
+    const released = await Try.fromPromise(records.usedAssertions.release({ jti, kind: "identity", signer: issuer }))
+    released.fold(
+      (error) => logger.warn("[somamcp/oauth] an assertion that got no token stays marked as used:", error),
+      () => undefined,
+    )
+    return Left(Errors.assertionUnchecked())
+  }
 
   const issue = async (
     claims: Readonly<Record<string, unknown>>,
@@ -220,6 +243,8 @@ export const createAssertionGrant = (
         steps.enter("recording the assertion as used")
         return (await useOnce(issuer, assertion)).foldAsync<Either<OAuthError, AssertionToken>>(
           async () => {
+            // The time ran out while the store was writing.
+            if (signal.aborted) return giveBack(issuer, assertion)
             steps.enter("signing the token")
             return Right(
               await issue(

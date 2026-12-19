@@ -271,21 +271,25 @@ export const createRecords = (store: TokenStore) => {
       store.save(await remoteKey(record.url), record, secondsUntil(record.keepUntil)),
   }
 
+  type AssertionId = { jti: string; kind: "client" | "identity"; signer: string }
+
+  const usedAssertionKey = async ({ jti, kind, signer }: AssertionId): Promise<string> =>
+    `${KEY.usedAssertion}${toHex(await sha256(JSON.stringify([kind, signer, jti])))}`
+
   const usedAssertions = {
     /**
      * Records an assertion as used until `until`, and says whether it is the first use. `kind` and `signer`
      * keep one signer from using up another's `jti`. Rejects when the store can't say.
      */
-    claim: async (
-      { jti, kind, signer }: { jti: string; kind: "client" | "identity"; signer: string },
-      until: Date,
-    ): Promise<boolean> => {
-      const key = `${KEY.usedAssertion}${toHex(await sha256(JSON.stringify([kind, signer, jti])))}`
+    claim: async (id: AssertionId, until: Date): Promise<boolean> => {
+      const key = await usedAssertionKey(id)
       return Option(store.add).foldAsync(
         () => Promise.reject(new Error("the store has no add")),
         async () => (await store.add?.(key, true, secondsUntil(until))) === true,
       )
     },
+    /** Makes an assertion good again. Only for the caller whose `claim` was the first use, and that issued nothing. */
+    release: async (id: AssertionId): Promise<void> => store.delete(await usedAssertionKey(id)),
   }
 
   const pending = {

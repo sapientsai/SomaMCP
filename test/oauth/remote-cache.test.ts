@@ -16,12 +16,13 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-const read = (body: unknown) => Option((body as { keys?: string }).keys)
+const read = (body: unknown) => Option((body as { keys?: string } | undefined)?.keys)
 
 const setup = () => {
   const records = createRecords(createMemoryStore())
   const asked: Array<(answer: Response) => void> = []
-  const cache = createRemoteCache(() => new Promise((resolve) => asked.push(resolve)), records, { warn: vi.fn() })
+  const warn = vi.fn()
+  const cache = createRemoteCache(() => new Promise((resolve) => asked.push(resolve)), records, { warn })
   /** Starts a load, and gives it back once its fetch is out. */
   const start = async (again = false) => {
     const before = asked.length
@@ -30,7 +31,7 @@ const setup = () => {
     vi.advanceTimersByTime(5)
     return { answer, respond: (response: Response) => asked[before]?.(response) }
   }
-  return { asked, cache, records, start }
+  return { asked, cache, start, warn }
 }
 
 describe("a load that fails after another one succeeded", () => {
@@ -79,12 +80,13 @@ describe("a load that fails with nothing newer stored", () => {
   })
 
   it("remembers the failure when there were no keys, also when two fail together", async () => {
-    const { asked, cache, start } = setup()
+    const { asked, cache, start, warn } = setup()
     const both = [await start(), await start()]
     both.forEach(({ respond }) => respond(new Response("no", { status: 503 })))
     const unchecked = Left(expect.objectContaining({ _tag: "AssertionUnchecked" }))
     expect(await Promise.all(both.map(({ answer }) => answer))).toEqual([unchecked, unchecked])
     expect(await cache.load(URL_, { read })).toEqual(unchecked)
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("the last try failed a moment ago"))
     expect(asked).toHaveLength(2)
   })
 })

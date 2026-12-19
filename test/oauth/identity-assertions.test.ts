@@ -13,6 +13,7 @@ import type { AccessTokenClaims, AccessTokenUser } from "../../src/oauth/accessC
 import type { AccessTokenKey } from "../../src/oauth/keys.js"
 import type { OAuthProxyConfig } from "../../src/oauth/server.js"
 import { createMemoryStore } from "../../src/oauth/stores/memory.js"
+import type { TokenStore } from "../../src/oauth/stores/types.js"
 import { BASE, CALLBACK, json, pkcePair, TOKEN, upstreamTokens } from "../node/oauth/harness.js"
 
 const GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer"
@@ -592,6 +593,60 @@ describe("the hook", () => {
     // Only the client's own proof was recorded.
     expect(add).toHaveBeenCalledOnce()
     expect((await exchange({}, { assertion })).status).toBe(200)
+  })
+
+  it("leaves the assertion good for another try when the store answers after the give-up", async () => {
+    fakeTimers()
+    const asked = Promise.withResolvers<void>()
+    const late = Promise.withResolvers<void>()
+    const store = createMemoryStore()
+    const add = vi
+      .fn<NonNullable<TokenStore["add"]>>(async (...args) => (await store.add?.(...args)) === true)
+      .mockImplementationOnce(async (...args) => (await store.add?.(...args)) === true)
+      .mockImplementationOnce(async (...args) => {
+        asked.resolve()
+        await late.promise
+        return (await store.add?.(...args)) === true
+      })
+    const deleted = Promise.withResolvers<void>()
+    const { exchange } = setup({
+      store: { ...store, add, delete: (key) => store.delete(key).then(() => deleted.resolve()) },
+    })
+    const assertion = await identity()
+    const answer = exchange({}, { assertion })
+    await asked.promise
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect((await answer).said).toContain("503 server_error")
+    late.resolve()
+    await deleted.promise
+    expect((await exchange({}, { assertion })).status).toBe(200)
+    expect((await exchange({}, { assertion })).said).toContain("it was already used")
+  })
+
+  it("can't get two tokens for one assertion by running past its last moment", async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ["Date"] })
+    const turns = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const asked = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const count = { now: 0 }
+    const { exchange } = setup({
+      accessTokenClaims: async (user) => {
+        const turn = count.now++
+        asked[turn]?.resolve()
+        await turns[turn]?.promise
+        return directory(user)
+      },
+    })
+    // Dead, skew included, two seconds from now.
+    const assertion = await identity({ exp: now() - 58, iat: now() - 100, nbf: now() - 100 })
+    const answers = [exchange({}, { assertion }), exchange({}, { assertion })]
+    await Promise.all(asked.map(({ promise }) => promise))
+    vi.setSystemTime(Date.now() + 3_000)
+    turns[0]?.resolve()
+    const first = await Promise.race(answers)
+    expect(first.status).toBe(200)
+    vi.setSystemTime(Date.now() + 4_000)
+    turns[1]?.resolve()
+    expect((await Promise.all(answers)).map(({ status }) => status).sort()).toEqual([200, 400])
   })
 
   it("is not asked once the exchange was given up", async () => {

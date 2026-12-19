@@ -495,7 +495,7 @@ describe("refreshing", () => {
         clientId: "c",
         clientSecret: "s",
         name: "Example",
-        timeoutMs: 20,
+        timeoutMs: 250,
         tokenEndpoint: "https://login.example/token",
       },
     })
