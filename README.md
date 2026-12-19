@@ -467,7 +467,7 @@ node -e 'crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true,
 2. Make the next key `signing`, and move the old one to `published`. Its public half is enough.
 3. Once the last token the old key signed has expired, an hour later by default, remove it.
 
-For Claude to reach such a server with no sign-in screen, see [Auto-connect with Claude](#auto-connect-with-claude).
+For Claude to reach a gateway like this with no sign-in screen, see [Auto-connect with Claude](#auto-connect-with-claude).
 
 **The consent page** shows the app's registered name, the host the user returns to, the provider and the requested scopes. Anyone can register any name, so the page asks the user to approve only if they started from the return host, which is the verified part.
 
@@ -630,17 +630,16 @@ const auth = createOAuthProxyProvider({
 })
 ```
 
-**Turn it on in Claude.** You need a Team or Enterprise plan, and to be an Owner. The MCP server must already name your sign-in server in its [protected resource metadata](https://modelcontextprotocol.io/specification/draft/basic/authorization). Claude's [help page](https://support.claude.com/en/articles/15537633-auto-connect-your-organization-s-apps-to-claude) has the details.
+**Turn it on in Claude.** You need a Team or Enterprise plan, and to be an Owner or Primary Owner. Both servers must be reachable from the internet, and the MCP server must already name your sign-in server in its [protected resource metadata](https://modelcontextprotocol.io/specification/draft/basic/authorization). Claude's [help page](https://support.claude.com/en/articles/15537633-auto-connect-your-organization-s-apps-to-claude) has the details.
 
-1. [Add the MCP server as a custom connector for the organization](https://claude.com/docs/connectors/custom/add-unlisted#add-the-connector-for-the-organization), by its own URL: the one in `resources`, not the sign-in server's.
-2. Under **Organization settings > Connectors**, open it, click **Set up** next to **Auto-connect**, and choose **Claude-issued** under **Identity source**.
-3. Copy the issuer URL it shows into `trustedIssuers`, whole, and deploy. Every connector in your organization has the same one, and it isn't the organization's ID. Leave the tenant field empty unless you set `audTenant`.
-4. Click **Test connection**. A failure shows the step that failed and what your server answered, the hook's reason included.
-5. Choose which roles get the connector, and save.
+1. Deploy the sign-in server with `identityAssertions` set, because it advertises auto-connect only once it trusts an issuer. No issuer yet? Put your own `baseUrl` there, which must be `https`: that lets no one in. If your organization has another connector with Claude-issued auto-connect, use the issuer from its setup, which is the same for all of them.
+2. [Add the MCP server as a custom connector for the organization](https://claude.com/docs/connectors/custom/add-unlisted#add-the-connector-for-the-organization), by its own URL: the one in `resources`, not the sign-in server's.
+3. Under **Organization settings > Connectors**, open it, click **Set up** next to **Auto-connect**, and choose **Claude-issued** under **Identity source**.
+4. Copy the issuer URL it shows into `trustedIssuers`, whole, in place of any placeholder, and deploy. It isn't your organization's ID. Leave the tenant field empty unless you set `audTenant`.
+5. Click **Test connection**. A failure shows the step that failed and what your server answered, the hook's reason included.
+6. Choose which roles get the connector, and save.
 
-The server advertises auto-connect only once it trusts an issuer, and we haven't checked whether Claude shows step 2 before then. If it doesn't, copy the issuer from another connector's setup, or put your own `baseUrl` in `trustedIssuers` until you have it: the server then advertises auto-connect, and lets no one in through it.
-
-**Tested** with the real Claude on 2.20.0, on a Cloudflare Worker with a Claude-issued identity: the connection test passed, and so did a tool call in a chat. Auto-connect through a gateway, and with an identity provider such as Okta, hasn't been tried yet.
+**Tested** with the real Claude on 2.20.0, on a Cloudflare Worker with a Claude-issued identity: the connection test passed, and so did a tool call in a chat. Not tried yet: auto-connect through a gateway, a gateway that fetches your keys by URL, a change of signing keys, an identity provider such as Okta, and adding the connector before the server advertises auto-connect.
 
 Worth knowing:
 
