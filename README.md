@@ -523,7 +523,7 @@ const auth = createAzureProvider({
 
 - **`allow`** takes hosts, which match exactly and never their subdomains, and the URLs of single documents. Nothing else is fetched: `/oauth/authorize` is open to anyone, so without a list a stranger could have your server fetch any address. List only public hosts you trust to say who a client is.
 - **`allowedRedirectUriPatterns` still applies.** A redirect must be in the document and on your list. Claude Code's document names `http://localhost/callback` and `http://127.0.0.1/callback` with no port and listens on any, so for these clients the port is ignored on loopback.
-- **A document is kept** as long as its `Cache-Control` says, between 5 minutes and a day, and an hour when it says nothing. If it can't be fetched again, the last copy serves for another day. One that now says something unusable is refused at once, and the log says why.
+- **A document is kept** as long as its `Cache-Control` says, between 5 minutes and a day, and an hour when it says nothing. While its host can't be reached or answers with an error of its own, the last copy serves for another day. One that is gone, has moved or now says something unusable is refused at once, and the log says why.
 - **Only public clients, for now.** The document must allow the method `none`, and such a client must send no secret. Claude's does.
 - **Taking a host off the list** ends its clients' sessions at their next refresh, and `allow: []` ends them all. Unsetting the option only stops new sign-ins.
 - **Registration still works** beside it, for clients that need it.

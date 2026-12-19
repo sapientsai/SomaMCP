@@ -368,10 +368,20 @@ describe("what a document must hold", () => {
 })
 
 describe("a document that can't be fetched", () => {
+  /** Some of the document, and then a reset. */
+  const dropped: Answer = () =>
+    new Response(
+      new ReadableStream({
+        pull: (controller) => controller.error(new Error("reset")),
+        start: (controller) => controller.enqueue(new TextEncoder().encode('{"client_id":')),
+      }),
+    )
+
   const DOWN: ReadonlyArray<[string, Answer, string, number]> = [
     ["the host can't be reached", () => Promise.reject(new Error("ENOTFOUND")), "server_error", 503],
     ["it answers 500", () => json({}, 500), "server_error", 503],
     ["it answers 429", () => json({}, 429), "server_error", 503],
+    ["the connection drops partway", dropped, "server_error", 503],
     ["it answers 404", () => json(CLAUDE, 404), "invalid_client", 400],
     [
       "it redirects",
@@ -393,7 +403,8 @@ describe("a document that can't be fetched", () => {
     },
   )
 
-  it.each(DOWN)("uses the last good copy when %s, for a day past its time", async (_name, page) => {
+  const passing = DOWN.filter(([, , , status]) => status === 503)
+  it.each(passing)("uses the last good copy when %s, for a day past its time", async (_name, page) => {
     vi.useFakeTimers({ now: new Date("2026-12-19T00:00:00Z"), toFake: ["Date"] })
     const { fetched, pages, server, warn } = setup()
     expect((await begin(server, ID)).isRight()).toBe(true)
@@ -409,6 +420,17 @@ describe("a document that can't be fetched", () => {
     expect(fetched).toHaveLength(3)
     vi.setSystemTime(new Date("2026-12-20T01:00:01Z"))
     expect((await begin(server, ID)).isLeft()).toBe(true)
+  })
+
+  it("drops the last good copy when the document is gone or has moved", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-19T00:00:00Z"), toFake: ["Date"] })
+    const { pages, server } = setup()
+    await begin(server, ID)
+    vi.setSystemTime(new Date("2026-12-19T01:00:01Z"))
+    pages.set(ID, () => json({}, 404))
+    expect(wire(await begin(server, ID)).code).toBe("invalid_client")
+    pages.set(ID, () => json({}, 500))
+    expect(wire(await begin(server, ID)).status).toBe(503)
   })
 
   it("gives up on one that doesn't answer, or never finishes", async () => {
@@ -617,6 +639,24 @@ describe("a document client FastMCP stored", () => {
     registeredAt: "2026-01-01T00:00:00.000Z",
     source: "cimd",
   }
+
+  it("is not reached by an id the disk store writes to the same file", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "somamcp-lookalike-"))
+    const store = createDiskStore({ directory })
+    try {
+      await store.save(`client:${ID}`, stored)
+      const look = ID.replace("https:", "https_")
+      for (const clientIdDocuments of [undefined, { allow: [] }, { allow: ["claude.ai"] }]) {
+        const { fetched, server } = setup({ clientIdDocuments, store })
+        expect(wire(await begin(server, look)).description).toContain("not registered")
+        expect(fetched).toHaveLength(0)
+      }
+      expect((await begin(setup({ clientIdDocuments: undefined, store }).server, ID)).isRight()).toBe(true)
+    } finally {
+      store.close?.()
+      await rm(directory, { force: true, recursive: true })
+    }
+  })
 
   it("still works with the option unset, and is fetched anew once it is set", async () => {
     const store = createMemoryStore()

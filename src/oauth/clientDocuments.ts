@@ -179,13 +179,12 @@ export const createClientDocuments = (
   ): Promise<Either<OAuthError, ClientDocument>> =>
     (await fetchJson(fetch, clientId, MAX_BYTES)).foldAsync<Either<OAuthError, ClientDocument>>(
       async (problem) => {
-        if (problem._tag === "Unusable") return refused(clientId, problem.reason)
+        // Gone, or moved: the client's doing, as a document that fails its checks is.
+        if (problem._tag === "Unusable" || !problem.transient) return refused(clientId, problem.reason)
         return last.foldAsync<Either<OAuthError, ClientDocument>>(
           () => {
             logger.warn(`[somamcp/oauth] no client document at ${clientId}: ${problem.reason}.`)
-            return problem.transient
-              ? Left(Errors.clientDocumentUnavailable())
-              : Left(Errors.clientDocumentRefused("The client's document could not be found at its client_id."))
+            return Left(Errors.clientDocumentUnavailable())
           },
           // The last good copy, until it is too old to trust: an outage at the client's host signs no one out.
           async (document) => {
@@ -207,7 +206,7 @@ export const createClientDocuments = (
         ),
     )
 
-  /** A document that says something else now replaces the last good one: the client changed it. */
+  /** A document that is gone, or says something else now, replaces the last good one: the client changed it. */
   const refused = async (clientId: string, reason: string): Promise<Either<OAuthError, ClientDocument>> => {
     logger.warn(`[somamcp/oauth] refused the client document at ${clientId}: ${reason}.`)
     await records.clientDocuments.delete(clientId)

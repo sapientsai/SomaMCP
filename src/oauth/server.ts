@@ -115,7 +115,7 @@ export type Lifetimes = {
  *   to registering when the server offers both. `allow` lists the hosts, such as `claude.ai`, or single
  *   documents to accept, and nothing else is fetched. `allowedRedirectUriPatterns` still applies. A
  *   document is fetched with `fetch`, and kept as its `Cache-Control` says, between 5 minutes and a
- *   day; if it can't be fetched again, the last copy serves for another day. Needs
+ *   day; while its host is down, the last copy serves for another day. Needs
  *   `authorizationResponseIss`. Creating the server throws on an entry that is neither a host nor a
  *   document's URL. Taking one off the list, or `allow: []`, ends those clients' sessions at their next
  *   refresh. Unset, no document is fetched.
