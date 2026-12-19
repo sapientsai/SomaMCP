@@ -42,6 +42,8 @@ export type TokenRequest = {
   code?: string
   codeVerifier?: string
   grantType: string
+  /** Whether the request carries a client secret or a client assertion. */
+  hasCredentials?: boolean
   refreshToken?: string
   /** Every `resource` (RFC 8707) the request named. */
   resource?: ReadonlyArray<string>
@@ -230,8 +232,27 @@ export const createGrants = (
    * lands between the winner's `take` and the spent marker, that it is invalid.
    */
   const redeemCode = async (request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
-    if (request.clientId === "" || (await clients.find(request.clientId)).isNone())
-      return Left(Errors.unknownClient(request.clientId))
+    if (request.clientId === "") return Left(Errors.unknownClient(request.clientId))
+    return credentialProblem(request.clientId, request).foldAsync<Either<OAuthError, TokenResponse>>(
+      async () =>
+        (await clients.find(request.clientId)).foldAsync<Either<OAuthError, TokenResponse>>(
+          (unknown) => Left(unknown),
+          () => redeemKnown(request),
+        ),
+      (problem) => Left(problem),
+    )
+  }
+
+  /**
+   * A client whose document says `none` must not authenticate (CIMD §5). A registered client may send the
+   * secret it was given, which this server doesn't check: PKCE binds its code.
+   */
+  const credentialProblem = (clientId: string, request: TokenRequest): Option<OAuthError> =>
+    Option(
+      Errors.clientNotAuthenticated("The client's document says it does not authenticate, so send no credentials."),
+    ).filter(() => request.hasCredentials === true && clients.hasDocument(clientId))
+
+  const redeemKnown = async (request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> => {
     const code = request.code ?? ""
     return (await records.codes.peek(code)).foldAsync<Either<OAuthError, TokenResponse>>(
       () => Left(invalidCode()),
@@ -537,13 +558,24 @@ export const createGrants = (
         () => Left(Errors.invalidGrant("The refresh token is invalid or has expired.")),
         // The token is signed, so its `aud` says which server the sign-in is for. Checked before
         // the token is taken, so a request that names another server spends nothing.
-        ({ aud, jti }) =>
-          resources.forGrant(aud, request.resource ?? []).foldAsync<Either<OAuthError, TokenResponse>>(
-            (problem) => refuseTarget(jti, problem),
-            (audience) => claimRefresh(jti, audience, request),
+        ({ aud, client_id, jti }) =>
+          documentProblem(client_id, request).fold(
+            () => refreshFor(aud, jti, request),
+            // Nothing is spent: a client put back on the list can go on.
+            (problem) => Promise.resolve(Left(problem)),
           ),
       )
   }
+
+  /** Why a client known by a document may not refresh, if it may not: its address was taken off the list, say. */
+  const documentProblem = (clientId: string, request: TokenRequest): Option<OAuthError> =>
+    clients.refusal(clientId).orElse(() => credentialProblem(clientId, request))
+
+  const refreshFor = (aud: string, jti: string, request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> =>
+    resources.forGrant(aud, request.resource ?? []).foldAsync<Either<OAuthError, TokenResponse>>(
+      (problem) => refuseTarget(jti, problem),
+      (audience) => claimRefresh(jti, audience, request),
+    )
 
   const usedRefresh = (): OAuthError => Errors.invalidGrant("The refresh token was already used or has expired.")
 

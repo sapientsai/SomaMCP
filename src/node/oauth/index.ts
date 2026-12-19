@@ -1,6 +1,7 @@
 export type { AcceptSignIn, SignInContext } from "../../oauth/acceptance.js"
 export type { AccessTokenAnswer, AccessTokenClaims, AccessTokenUser } from "../../oauth/accessClaims.js"
 export type { ClaimsPolicy } from "../../oauth/claims.js"
+export type { ClientIdDocuments } from "../../oauth/clientDocuments.js"
 export type { OAuthError } from "../../oauth/errors.js"
 export type { AccessTokenKey, AccessTokenKeys, Jwks, PublicJwk } from "../../oauth/keys.js"
 export { publicJwks } from "../../oauth/keys.js"

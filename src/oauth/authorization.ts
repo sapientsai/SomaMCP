@@ -37,6 +37,8 @@ export type ConsentScreen = {
   provider: string
   /** The host the user returns to, which is the part of the client's identity that is verified. */
   returnsTo: string
+  /** The host of the client's document, when its `client_id` is the URL of one. */
+  publishedAt: Option<string>
   scope: ReadonlyArray<string>
   transactionId: string
 }
@@ -134,12 +136,13 @@ export const createAuthorization = (
    * longer lists the redirect URI, or the server no longer allows it.
    */
   const notReturnable = async (request: PendingAuthorization): Promise<Option<OAuthError>> => {
-    const client = await clients.find(request.clientId)
-    if (client.isNone()) return Option(Errors.unknownClient(request.clientId))
-    const listed = client.exists((c) => c.redirectUris.includes(request.clientCallbackUrl))
-    if (!listed || !clients.allows(request.clientCallbackUrl))
-      return Option(Errors.invalidRequest("The client no longer lists this redirect URI."))
-    return Option.none()
+    return (await clients.find(request.clientId)).fold(
+      (problem) => Option(problem),
+      (client) =>
+        clients.lists(client, request.clientCallbackUrl) && clients.allows(request.clientCallbackUrl)
+          ? Option.none<OAuthError>()
+          : Option(Errors.invalidRequest("The client no longer lists this redirect URI.")),
+    )
   }
 
   /** Why a verified request cannot proceed, if it cannot. */
@@ -161,9 +164,14 @@ export const createAuthorization = (
     const redirectUri = params.redirect_uri ?? ""
     if (clientId === "" || redirectUri === "")
       return Left(Errors.invalidRequest("The request needs a client_id and a redirect_uri."))
-    const client = await clients.find(clientId)
-    if (client.isNone()) return Left(Errors.unknownClient(clientId))
-    if (!client.exists((c) => c.redirectUris.includes(redirectUri)))
+    const found = await clients.find(clientId)
+    const client = found.toOption()
+    if (client.isNone())
+      return found.fold<Either<OAuthError, BrowserStep>>(
+        (problem) => Left(problem),
+        () => Left(Errors.unknownClient(clientId)),
+      )
+    if (!client.exists((c) => clients.lists(c, redirectUri)))
       return Left(Errors.invalidRequest("That redirect_uri is not registered for this client."))
     if (!clients.allows(redirectUri))
       return Left(Errors.invalidRequest("That redirect_uri is no longer allowed by this server."))
@@ -214,6 +222,9 @@ export const createAuthorization = (
             .map((name) => name.trim())
             .filter((name) => name !== ""),
           provider: settings.providerName,
+          publishedAt: Option(clientId)
+            .filter((id) => clients.hasDocument(id))
+            .map(hostOf),
           returnsTo: hostOf(redirectUri),
           scope: request.scope,
           transactionId: request.id,

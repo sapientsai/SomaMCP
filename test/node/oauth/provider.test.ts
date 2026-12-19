@@ -160,6 +160,7 @@ describe("the pages", () => {
     action: `${BASE}/oauth/consent`,
     clientName: Option<string>(undefined),
     provider: "Microsoft",
+    publishedAt: Option<string>(undefined),
     returnsTo: "claude.ai",
     scope: [] as string[],
     transactionId: "t-1",

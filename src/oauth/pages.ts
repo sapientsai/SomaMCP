@@ -155,11 +155,14 @@ const appTile = (name: Option<string>): string =>
     )
 
 /** A registered name proves nothing, so the warning points at the return address instead. */
-const proof = (name: Option<string>): string =>
-  name.fold(
+const proof = (name: Option<string>, publishedAt: Option<string>): string =>
+  `${publishedAt.fold(
+    () => "",
+    (host) => `Its details are published at <strong>${escapeHtml(host)}</strong>. `,
+  )}${name.fold(
     () => "The app registered no name, so its return address is all that identifies it.",
     (value) => `Any app can register as “${escapeHtml(value)}”; only the return address proves where it comes from.`,
-  )
+  )}`
 
 /** The page that asks the user to approve an app. `server` is the server's own host. */
 export const consentPage = (screen: ConsentScreen, server: string): string => {
@@ -186,7 +189,7 @@ ${appTile(screen.clientName)}
 </ol>
 </section>
 ${accessSection(screen.scope)}
-<div class="note">${WARNING}<span>Approve only if you started this from <strong>${returnsTo}</strong>. ${proof(screen.clientName)}</span></div>
+<div class="note">${WARNING}<span>Approve only if you started this from <strong>${returnsTo}</strong>. ${proof(screen.clientName, screen.publishedAt)}</span></div>
 <form method="post" action="${escapeHtml(screen.action)}">
 <input type="hidden" name="transaction_id" value="${escapeHtml(screen.transactionId)}">
 <button type="submit" name="action" value="deny">Deny</button>
