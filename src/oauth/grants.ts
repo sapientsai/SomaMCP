@@ -25,7 +25,8 @@ import type { Either } from "functype"
 import { Left, Option, Right, Try } from "functype"
 
 import type { SignInCheck } from "./acceptance.js"
-import { type ClaimsCopier, idTokenClaims } from "./claims.js"
+import type { ClaimsOutcome, ClaimsSource } from "./accessClaims.js"
+import { idTokenClaims } from "./claims.js"
 import type { ClientRegistry } from "./clients.js"
 import { OAuthError as Errors, type OAuthError } from "./errors.js"
 import { type JwtSigner, type TokenUse, usableAs } from "./jwt.js"
@@ -61,6 +62,8 @@ type Holder = { readonly audience: string; readonly clientId: string }
 export type GrantSettings = {
   /** The caller's `acceptSignIn`, if there is one. Asked again on every refresh. */
   acceptSignIn: Option<SignInCheck>
+  /** The longest an access token lasts, whatever the provider says of its own. */
+  accessTokenMax: Option<number>
   allowPlainPkce: boolean
   /** For upstream tokens that came without an `expires_in`. */
   defaultAccessTokenLifetime: number
@@ -83,10 +86,14 @@ export type GrantSettings = {
 /** How long a refused widening is not asked again: a day, so consent given later still lands. */
 const DECLINED_WIDENING_TTL = 86_400
 
+const NO_SUBJECT = "This sign-in doesn't say who signed in. Sign in again."
+
 const REVOKED = "This sign-in was revoked. Sign in again."
 
 /** Provider errors that say nothing about consent, so a refusal with one is not remembered. */
 const TRANSIENT = ["server_error", "temporarily_unavailable"]
+
+type GrantedClaims = Extract<ClaimsOutcome, { _tag: "Granted" }>
 
 type ProviderRejected = Extract<OAuthError, { _tag: "ProviderRejected" }>
 
@@ -97,11 +104,16 @@ export const createGrants = (
   upstream: Upstream,
   signer: JwtSigner,
   resources: Resources,
-  copyClaims: ClaimsCopier,
+  claimsFor: ClaimsSource,
   logger: { error: (...args: unknown[]) => void; warn: (...args: unknown[]) => void },
 ) => {
-  const accessLifetime = (tokens: UpstreamTokens): number =>
-    tokens.expiresIn > 0 ? tokens.expiresIn : settings.defaultAccessTokenLifetime
+  const accessLifetime = (tokens: UpstreamTokens): number => {
+    const lifetime = tokens.expiresIn > 0 ? tokens.expiresIn : settings.defaultAccessTokenLifetime
+    return settings.accessTokenMax.fold(
+      () => lifetime,
+      (max) => Math.min(lifetime, max),
+    )
+  }
 
   const refreshLifetime = (tokens: UpstreamTokens): Option<number> =>
     Option(tokens.refreshToken).map(() => tokens.refreshExpiresIn ?? settings.refreshTokenLifetime)
@@ -147,13 +159,17 @@ export const createGrants = (
   }
 
   /** An access token, and a refresh token when the provider gave one, both standing for `key` and for one server. */
-  const issuePair = async (holder: Holder, tokens: UpstreamTokens, key: string): Promise<TokenResponse> => {
-    const extra = copyClaims({ accessToken: tokens.accessToken, idToken: tokens.idToken })
+  const issuePair = async (
+    holder: Holder,
+    tokens: UpstreamTokens,
+    key: string,
+    claims: GrantedClaims,
+  ): Promise<TokenResponse> => {
     const lifetime = accessLifetime(tokens)
-    const accessToken = await grantFor(holder, tokens, key, lifetime, extra, "access")
+    const accessToken = await grantFor(holder, tokens, key, lifetime, claims.access, "access")
     const refresh = await refreshLifetime(tokens).fold(
       () => Promise.resolve(Option.none<string>()),
-      async (seconds) => Option(await grantFor(holder, tokens, key, seconds, extra, "refresh")),
+      async (seconds) => Option(await grantFor(holder, tokens, key, seconds, claims.refresh, "refresh")),
     )
     return {
       access_token: accessToken,
@@ -223,14 +239,48 @@ export const createGrants = (
         seen._tag === "Spent"
           ? Left(usedCode())
           : (await redeemProblem(seen.code, request)).foldAsync<Either<OAuthError, TokenResponse>>(
-              () => claimCode(code, request),
+              () => authorizeCode(code, seen.code, request),
               (problem) => Left(problem),
             ),
     )
   }
 
+  /**
+   * Asks what the access token says about its user while the code is still there, so a failure to
+   * answer doesn't cost the sign-in. A refusal spends the code: asking again wouldn't change it.
+   */
+  const authorizeCode = async (
+    code: string,
+    issued: AuthorizationCode,
+    request: TokenRequest,
+  ): Promise<Either<OAuthError, TokenResponse>> =>
+    audienceOf(issued, request).foldAsync<Either<OAuthError, TokenResponse>>(
+      (problem) => Left(problem),
+      async (resource) =>
+        (await claimsFor({ clientId: issued.clientId, resource, tokens: issued.upstreamTokens })).foldAsync<
+          Either<OAuthError, TokenResponse>
+        >(
+          (failed) => Left(failed),
+          async (outcome) => {
+            if (outcome._tag === "Granted") return claimCode(code, request, outcome)
+            if (outcome._tag === "Refused") {
+              await records.codes.spend(code, issued.expiresAt)
+              return Left(Errors.signInRefused(outcome.reason))
+            }
+            logger.error(
+              "[somamcp/oauth] nothing was issued: an access token signed with accessTokenKeys needs a sub, and neither accessTokenClaims nor the id token gave one.",
+            )
+            return Left(Errors.signInUnchecked())
+          },
+        ),
+    )
+
   /** Takes a code that passed its checks, and issues tokens for it if this caller won it. */
-  const claimCode = async (code: string, request: TokenRequest): Promise<Either<OAuthError, TokenResponse>> =>
+  const claimCode = async (
+    code: string,
+    request: TokenRequest,
+    claims: GrantedClaims,
+  ): Promise<Either<OAuthError, TokenResponse>> =>
     (await records.codes.redeem(code)).foldAsync<Either<OAuthError, TokenResponse>>(
       () => Left(invalidCode()),
       async (claimed) => {
@@ -239,15 +289,19 @@ export const createGrants = (
         if (claimed._tag === "Spent") return Left(usedCode())
         return audienceOf(claimed.code, request).foldAsync<Either<OAuthError, TokenResponse>>(
           (problem) => Left(problem),
-          async (audience) => Right(await issueFor(claimed.code, audience)),
+          async (audience) => Right(await issueFor(claimed.code, audience, claims)),
         )
       },
     )
 
-  const issueFor = async (issued: AuthorizationCode, audience: string): Promise<TokenResponse> => {
+  const issueFor = async (
+    issued: AuthorizationCode,
+    audience: string,
+    claims: GrantedClaims,
+  ): Promise<TokenResponse> => {
     const key = randomToken()
     await keepUpstream(key, issued.upstreamTokens)
-    const pair = await issuePair({ audience, clientId: issued.clientId }, issued.upstreamTokens, key)
+    const pair = await issuePair({ audience, clientId: issued.clientId }, issued.upstreamTokens, key, claims)
     await keepClient(issued.clientId)
     return pair
   }
@@ -388,9 +442,6 @@ export const createGrants = (
     return refreshed.fold(
       (error) => Promise.resolve(Left<OAuthError, TokenResponse>(error)),
       async ({ tokens: fresh, wide }) => {
-        // Again, on the tokens this refresh started from: a revocation while the provider
-        // answered must not be outrun by the newer issue time of what it answered with.
-        if (await isRevoked(current)) return Left<OAuthError, TokenResponse>(Errors.signInRefused(REVOKED))
         // A provider that leaves scope or the id token out of a refresh keeps what it granted.
         const tokens = {
           ...fresh,
@@ -408,12 +459,28 @@ export const createGrants = (
           },
           (refused) =>
             refused.foldAsync<Either<OAuthError, TokenResponse>>(
-              async () => {
-                await keepUpstream(grant.upstreamTokenKey, tokens)
-                // Only once the widened tokens are kept: a refresh refused or failed above widened nothing.
-                if (wide) logWidened(grant.scope, tokens.scope)
-                return Right(await issuePair(holder, tokens, grant.upstreamTokenKey))
-              },
+              async () =>
+                (await claimsFor({ clientId: grant.clientId, resource: audience, tokens })).foldAsync<
+                  Either<OAuthError, TokenResponse>
+                >(
+                  async (failed) => {
+                    await keepRotated(grant.upstreamTokenKey, current, tokens)
+                    return Left(failed)
+                  },
+                  async (outcome) => {
+                    if (outcome._tag === "Refused") return Left(Errors.signInRefused(outcome.reason))
+                    // Ends the session: no later refresh of it could name the user either.
+                    if (outcome._tag === "NoSubject") return Left(Errors.signInRefused(NO_SUBJECT))
+                    // Again, on the tokens this refresh started from: a revocation while the provider, or
+                    // one of the caller's checks, answered must not be outrun by the newer issue time of
+                    // what the provider answered with.
+                    if (await isRevoked(current)) return Left(Errors.signInRefused(REVOKED))
+                    await keepUpstream(grant.upstreamTokenKey, tokens)
+                    // Only once the widened tokens are kept: a refresh refused or failed above widened nothing.
+                    if (wide) logWidened(grant.scope, tokens.scope)
+                    return Right(await issuePair(holder, tokens, grant.upstreamTokenKey, outcome))
+                  },
+                ),
               (reason) => Left(Errors.signInRefused(reason)),
             ),
         )
@@ -422,9 +489,9 @@ export const createGrants = (
   }
 
   /**
-   * After `acceptSignIn` failed: keeps the provider's new refresh token and nothing else it sent. The
-   * old one is dead at a provider that rotates them, so without this the client's retry would fail;
-   * the rest wasn't checked, so no session sees it.
+   * After `acceptSignIn` or `accessTokenClaims` failed: keeps the provider's new refresh token and
+   * nothing else it sent. The old one is dead at a provider that rotates them, so without this the
+   * client's retry would fail; the rest wasn't checked, so no session sees it.
    */
   const keepRotated = (key: string, current: UpstreamTokens, fresh: UpstreamTokens): Promise<void> =>
     keepUpstream(key, { ...current, refreshExpiresIn: fresh.refreshExpiresIn, refreshToken: fresh.refreshToken })

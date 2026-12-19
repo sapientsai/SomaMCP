@@ -352,6 +352,7 @@ For another upstream provider, `createOAuthProxyProvider` takes its endpoints un
 **Routes:**
 
 - `/.well-known/oauth-authorization-server` (RFC 8414)
+- `/.well-known/jwks.json`, only with `accessTokenKeys`
 - `/.well-known/oauth-protected-resource`, both bare and with the MCP endpoint appended (RFC 9728)
 - `POST /oauth/register`
 - `GET /oauth/authorize`, which shows the consent page
@@ -421,6 +422,49 @@ const server = createServer({
 - **When `verify` throws, the client gets a 503,** and the error is logged. A 401 would make clients throw away tokens that are still good. Throw a `UserError` to send a 401 with your own message.
 - **Never put `check` on a public route.** It would tell anyone with a token what it opens.
 
+**A gateway that checks tokens by itself.** A resource server that isn't somamcp, such as an MCP gateway, usually checks tokens against a set of public keys (a JWKS). Give the sign-in server a key of yours, and it signs access tokens with it and publishes the public half:
+
+```typescript
+const auth = createOAuthProxyProvider({
+  accessTokenClaims: async (user) => {
+    if (user.via !== "sign-in") return { refuse: "Sign in first." }
+    const person = await directory.find(String(user.claims.sub), { signal: AbortSignal.timeout(5_000) })
+    return person ? { claims: { roles: person.roles, sub: person.id } } : { refuse: "You have no account here." }
+  },
+  accessTokenKeys: JSON.parse(env.ACCESS_TOKEN_KEYS), // { signing, published }
+  baseUrl: "https://auth.example.com",
+  resources: ["https://gateway.example.com/mcp"],
+  scopes: ["openid", "offline_access"],
+  // ...
+})
+```
+
+Make an ES256 key with this, and keep what it prints in a secret:
+
+```bash
+node -e 'crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]).then(async ({ privateKey }) => { const { crv, d, kty, x, y } = await crypto.subtle.exportKey("jwk", privateKey); console.log(JSON.stringify({ signing: { alg: "ES256", crv, d, kid: crypto.randomUUID(), kty, x, y } })) })'
+```
+
+- **The keys** are JWKs, each with its own `kid` and an `alg` of `ES256` or `RS256` (an RSA key of 2048 bits or more). `signing` is a whole private key. The server throws at creation on a key it can't use.
+- **The JWKS** is at `/.well-known/jwks.json`, and the sign-in server's metadata names it in `jwks_uri`. A gateway that takes its keys in its own config can have them printed, without a running server, by `publicJwks`:
+
+  ```bash
+  node --input-type=module -e 'import { publicJwks } from "somamcp/oauth"; console.log(JSON.stringify(publicJwks(JSON.parse(process.env.ACCESS_TOKEN_KEYS))))'
+  ```
+
+- **The tokens** follow RFC 9068: `typ` is `at+jwt`, `scope` is one string, and `sub` is the user. Have the gateway check the signature, `iss` (your `baseUrl`), `aud` and `exp`. Set `resources`, so `aud` names the gateway; without it, every token's `aud` is the sign-in server.
+- **Refresh tokens stay HS256,** so a gateway can't take one for an access token. That's why `jwtSigningKey` is still needed, and why access tokens issued before you set the keys keep working here.
+- **`accessTokenClaims`** decides what the token says about its user, such as roles from your own directory. The token carries exactly what it returns, and the `claims` setting isn't used. Without a `sub` from it, the token gets the id token's `subjectClaim` (`oid` on Azure). It also works without `accessTokenKeys`.
+- **It runs when a code is redeemed and on every refresh,** so a changed role takes effect then. A refusal is `invalid_grant` and ends the sign-in. If it throws, the client gets `server_error` and can try again with the same code or refresh token. Returning a name the server sets itself (`aud`, `client_id`, `exp`, `iat`, `iss`, `jti`, `nbf`, `scope`, `token_use`) counts as a failure. Give it a timeout.
+- **Something must name the user.** Without `openid` in `scopes` or an `accessTokenClaims`, creating the server throws. A session from before `openid` was added has no id token, so unless the hook gives a `sub`, its next refresh ends it.
+- **A gateway doesn't ask this server about a token,** so `revokeUser` and a lost role only count once the token expires. These tokens last an hour at most; set `lifetimes.accessTokenMax` (in seconds) for less. If the provider gives no refresh token, people sign in again that often, so keep `offline_access` in `scopes` where the provider wants it.
+
+**Changing the key** takes three deploys, because a gateway may fetch the JWKS only every so often, and refuse a key it hasn't seen:
+
+1. Add the next key to `published`. Wait until every gateway has fetched the keys again: at least its refresh interval plus the five minutes the JWKS may be cached. Where the keys are pasted into a gateway's config, paste the new set now.
+2. Make the next key `signing`, and move the old one to `published`. Its public half is enough.
+3. Once the last token the old key signed has expired, an hour later by default, remove it.
+
 **The consent page** shows the app's registered name, the host the user returns to, the provider and the requested scopes. Anyone can register any name, so the page asks the user to approve only if they started from the return host, which is the verified part.
 
 The page is a confirmation for the user, not a guard against a hostile client. Whoever starts a sign-in holds its transaction id, so they can approve it themselves. What stops a stolen sign-in is the redirect-URI allow-list: the code only ever goes to a URI on it. Keep `allowedRedirectUriPatterns` to hosts you trust, such as `https://claude.ai/*` and loopback.
@@ -476,11 +520,11 @@ Behaviour to know about:
 - **A scope added to `scopes` reaches users already signed in only with `widenScopesOnRefresh: true`.** Without it, their refreshes keep what they were granted, and they get the new scope only by signing in again. With it, a refresh whose grant lacks a scope on the list (other than `openid` and `offline_access`, which Microsoft often leaves out of what it reports) asks Microsoft for the whole list, and the grant becomes what Microsoft reports. If Microsoft refuses, as it does before anyone consents to the new scope (`AADSTS65001`), the server logs a warning and asks again for the old grant, so the refresh still works. That costs one extra token request, so the server remembers the refusal and doesn't widen that sign-in to the same list again for a day: a grant widens within a day of consent being given, or at once if the list changes again. A `server_error` or `temporarily_unavailable` refusal isn't remembered, and a refresh that fails to reach Microsoft isn't retried. A configured scope Microsoft never reports back, for example one spelled in another case, makes every refresh widen; when Microsoft grants it anyway, that costs nothing extra. Only the server widens: a refresh whose client names a scope is held to its grant as before, and a user who narrowed `scope` at sign-in gets the whole list. Off by default.
 - **Each token says what it is.** Issued tokens carry `token_use` (`access` or `refresh`), and each is refused in the other's place, as RFC 8725 §3.12 requires of an issuer of several kinds of JWT. FastMCP's tokens carry none, so they're accepted in either place until the client's first refresh replaces them. That's at most 30 days when FastMCP issued a refresh token, as it does with `offline_access`.
 - **A sign-in must pass the consent page.** A callback for a request that was never approved is refused. This is defence in depth: the real protection is the random transaction id and the redirect-URI allow-list, because nothing ties the consent POST to the browser that showed the page.
-- **Issued JWTs carry no claims from Microsoft by default.** Tools get the user from `session`, and clients treat the token as opaque. FastMCP copied every simple claim, which put each user's name, sign-in name and IP address into bearer tokens. Set `claims` to copy some (`true`, or a policy with `allow`, `block` and `prefix`). It reads the id token, and the access token unless `fromAccessToken: false`; Microsoft says clients should treat that one as opaque. `aud`, `client_id`, `exp`, `iat`, `iss`, `jti`, `nbf`, `scope` and `token_use` are never copied.
+- **Issued JWTs carry no claims from Microsoft by default.** Tools get the user from `session`, and clients treat the token as opaque. FastMCP copied every simple claim, which put each user's name, sign-in name and IP address into bearer tokens. Set `accessTokenClaims` to choose them, or `claims` to copy some (`true`, or a policy with `allow`, `block` and `prefix`). It reads the id token, and the access token unless `fromAccessToken: false`; Microsoft says clients should treat that one as opaque. `aud`, `client_id`, `exp`, `iat`, `iss`, `jti`, `nbf`, `scope` and `token_use` are never copied.
 - **Without `jwtSigningKey` or `encryptionKey`, a random key is generated per process**, so sign-ins and stored tokens do not survive a restart. The server warns at startup when `jwtSigningKey` is missing, and when `encryptionKey` is missing for a store you passed in.
 - **A value that will not decrypt is logged**, so a changed `encryptionKey` shows up in the logs instead of silently signing everyone out.
 
-Not supported: client ID metadata documents, passthrough mode (handing clients the provider's own tokens), GitHub or Google presets, and JWKS verification.
+Not supported: client ID metadata documents, passthrough mode (handing clients the provider's own tokens), GitHub or Google presets, and checking the provider's id token against its JWKS.
 
 ### OAuth server on Workers (`somamcp/oauth`)
 
@@ -1101,13 +1145,13 @@ somamcp 2.0 drops FastMCP. If you need FastMCP, stay on somamcp `^1.5`, which ha
 
 **OAuth server** (`somamcp/node`)
 
-- `createAzureProvider`, `createOAuthProxyProvider`, `createResourceServerProvider`
+- `createAzureProvider`, `createOAuthProxyProvider`, `createResourceServerProvider`, `publicJwks`
 - Stores: `createDiskStore`, `createMemoryStore`, `createEncryptedStore`
-- Types: `AzureProviderConfig`, `AzureSession`, `OAuthAuthProvider` (adds `sessionFor(bearer, resource?)`, `upstreamTokens(bearer, resource?)`, `pausedSignIn(request, transactionId)`, `revokeUser(subject)` and `close()`), `OAuthSession`, `OAuthProxyConfig`, `ResourceServerConfig`, `AcceptSignIn`, `SignInContext`, `AfterSignIn`, `SignInStep`, `UpstreamConfig`, `Lifetimes`, `ClaimsPolicy`, `OAuthError`, `TokenStore`, `DiskStoreOptions`, `UpstreamTokens`
+- Types: `AzureProviderConfig`, `AzureSession`, `OAuthAuthProvider` (adds `sessionFor(bearer, resource?)`, `upstreamTokens(bearer, resource?)`, `pausedSignIn(request, transactionId)`, `revokeUser(subject)` and `close()`), `OAuthSession`, `OAuthProxyConfig`, `ResourceServerConfig`, `AcceptSignIn`, `SignInContext`, `AccessTokenClaims`, `AccessTokenUser`, `AccessTokenAnswer`, `AccessTokenKeys`, `AccessTokenKey`, `Jwks`, `PublicJwk`, `AfterSignIn`, `SignInStep`, `UpstreamConfig`, `Lifetimes`, `ClaimsPolicy`, `OAuthError`, `TokenStore`, `DiskStoreOptions`, `UpstreamTokens`
 
 **OAuth server** (`somamcp/oauth`)
 
-- `createAzureProvider`, `createOAuthProxyProvider`, `createResourceServerProvider`, `createMemoryStore`
+- `createAzureProvider`, `createOAuthProxyProvider`, `createResourceServerProvider`, `createMemoryStore`, `publicJwks`
 - Types: as `somamcp/node`'s, with `store` (`tokenStorage`), `jwtSigningKey` and `encryptionKey` required, `TokenStore`'s `take` required, and without `DiskStoreOptions`
 
 **OAuth store on Workers** (`somamcp/cloudflare`)

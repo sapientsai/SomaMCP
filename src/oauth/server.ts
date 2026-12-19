@@ -4,11 +4,13 @@ import { Option } from "functype"
 
 import type { Logger } from "../types/server.js"
 import { type AcceptSignIn, createSignInCheck } from "./acceptance.js"
+import { type AccessTokenClaims, createClaimsSource } from "./accessClaims.js"
 import { createAuthorization } from "./authorization.js"
 import { type ClaimsPolicy, createClaimsCopier } from "./claims.js"
 import { createClientRegistry, parseRedirectPatterns } from "./clients.js"
 import { createGrants } from "./grants.js"
 import { createJwtSigner } from "./jwt.js"
+import { type AccessTokenKeys, createKeySet } from "./keys.js"
 import { checkBaseUrl } from "./origin.js"
 import { createRecords } from "./records.js"
 import { canonicalResource, createResources } from "./resources.js"
@@ -21,6 +23,12 @@ import { createUpstream, type UpstreamConfig } from "./upstream.js"
 export type Lifetimes = {
   /** For upstream access tokens that came without an `expires_in`. Defaults to an hour. */
   accessToken?: number
+  /**
+   * The longest an access token lasts, whatever `expires_in` the provider gave its own. Unset, there is
+   * no limit, except with `accessTokenKeys`, where it is an hour: a resource server that checks tokens by
+   * itself accepts one until it expires, even after `revokeUser`.
+   */
+  accessTokenMax?: number
   /** Defaults to 5 minutes. */
   authorizationCode?: number
   /**
@@ -54,6 +62,22 @@ export type Lifetimes = {
  *   `server_error`, and a refresh can be tried again. Give it a timeout of its own: a
  *   sign-in or refresh waits for it, and a refresh that never finishes loses the session. A refresh answered again within `refreshRetryWindow` doesn't
  *   run it, and neither does an MCP call: to end an account's sessions at once, call `revokeUser` too.
+ * - `accessTokenClaims` — what access tokens say about their user: a hook that looks the user up,
+ *   such as in your own directory, and returns the claims to put in the token, or `{ refuse: reason }`.
+ *   The token carries exactly those claims, arrays included, and the `claims` setting isn't used;
+ *   refresh tokens don't carry them. It runs when a code is redeemed and on every refresh, after
+ *   `acceptSignIn`. A refusal ends the sign-in or the session with `invalid_grant`. If it throws, or
+ *   returns a claim the server sets itself (`aud`, `client_id`, `exp`, `iat`, `iss`, `jti`, `nbf`, `scope`,
+ *   `token_use`), nothing is issued and the error is logged: the client gets `server_error`, and can try
+ *   the same code or refresh token again. Give it a timeout of its own. Like `acceptSignIn`, it doesn't
+ *   run for a refresh answered again within `refreshRetryWindow`, or for an MCP call.
+ * - `accessTokenKeys` — sign access tokens with a key of yours, ES256 or RS256, and publish the public
+ *   half at `/.well-known/jwks.json`, so a resource server that isn't somamcp, such as a gateway, can
+ *   check them by itself. They follow RFC 9068: `typ` is `at+jwt`, `scope` one string, and `sub` the
+ *   user, from `accessTokenClaims` or else the id token's `subjectClaim`. Refresh tokens stay HS256, so
+ *   `jwtSigningKey` is still needed, and access tokens already issued keep working. Creating the server
+ *   throws on a key it can't use, or when `scopes` lack `openid` and there is no `accessTokenClaims`,
+ *   because nothing could name the user. Unset, every token is HS256.
  * - `afterSignIn` — a step between the sign-in and the client's code, such as connecting another
  *   account. It runs once `acceptSignIn` lets the account in, and gets who signed in and what for
  *   (`SignInStep`). A `Response` pauses the sign-in and is what the user sees, such as a redirect to
@@ -122,6 +146,8 @@ export type Lifetimes = {
  */
 export type OAuthProxyConfig = {
   acceptSignIn?: AcceptSignIn
+  accessTokenClaims?: AccessTokenClaims
+  accessTokenKeys?: AccessTokenKeys
   afterSignIn?: AfterSignIn
   allowedRedirectUriPatterns?: ReadonlyArray<string>
   allowPlainPkce?: boolean
@@ -160,12 +186,16 @@ type AuthorizationServerMetadata = {
   readonly code_challenge_methods_supported: ReadonlyArray<string>
   readonly grant_types_supported: ReadonlyArray<string>
   readonly issuer: string
+  readonly jwks_uri?: string
   readonly registration_endpoint: string
   readonly response_types_supported: ReadonlyArray<string>
   readonly scopes_supported: ReadonlyArray<string>
   readonly token_endpoint: string
   readonly token_endpoint_auth_methods_supported: ReadonlyArray<string>
 }
+
+/** Where the public keys are served. */
+export const JWKS_PATH = "/.well-known/jwks.json" as const
 
 const DEFAULTS = {
   accessToken: 3600,
@@ -175,6 +205,9 @@ const DEFAULTS = {
   transaction: 600,
   unclaimedClient: 86_400,
 } as const
+
+/** The cap on access tokens signed with `accessTokenKeys`, unless `lifetimes.accessTokenMax` says otherwise. */
+const DEFAULT_KEYED_ACCESS_TOKEN_MAX = 3600
 
 /** How long a used refresh token still gets its refresh's answer, unless `refreshRetryWindow` says otherwise. */
 const DEFAULT_REFRESH_RETRY_WINDOW = 60
@@ -248,6 +281,22 @@ const resourcesOrThrow = (resources: ReadonlyArray<string> | undefined): Option<
   return configured
 }
 
+/**
+ * A token signed with `accessTokenKeys` needs a `sub`, which without a hook comes from the id token.
+ *
+ * @interop Refused when the server is created: the factory has no other way to report a bad config.
+ */
+const checkSubject = (config: OAuthProxyConfig): void => {
+  if (
+    config.accessTokenKeys !== undefined &&
+    config.accessTokenClaims === undefined &&
+    !config.scopes.includes("openid")
+  )
+    throw new Error(
+      "[somamcp/oauth] accessTokenKeys needs openid in scopes, or accessTokenClaims: otherwise no access token could name its user in sub.",
+    )
+}
+
 /** `ownEndpoint` reads the MCP path this server is mounted at, once it is (resources.ts). */
 export const createAuthorizationServer = (
   config: OAuthProxyConfig,
@@ -276,6 +325,8 @@ export const createAuthorizationServer = (
     )
   checkBaseUrl(config.baseUrl)
   checkSigningKey(config.jwtSigningKey)
+  checkSubject(config)
+  const keys = Option(config.accessTokenKeys).map(createKeySet)
   const redirectPatterns = redirectPatternsOrThrow(config.allowedRedirectUriPatterns)
   const allowPlainPkce = config.allowPlainPkce ?? false
   const sendIssuer = config.authorizationResponseIss ?? true
@@ -334,7 +385,12 @@ export const createAuthorizationServer = (
   // Endpoints hang off the origin with one slash; the issuer stays `baseUrl` as given, trailing slash and all.
   const endpoint = (path: string): string => `${config.baseUrl.replace(/\/+$/, "")}${path}`
   const resources = createResources(config.baseUrl, resourcesOrThrow(config.resources), ownEndpoint)
-  const signer = createJwtSigner(config.baseUrl, config.jwtSigningKey ?? generatedKey("jwtSigningKey"), resources.known)
+  const signer = createJwtSigner(
+    config.baseUrl,
+    config.jwtSigningKey ?? generatedKey("jwtSigningKey"),
+    resources.known,
+    keys,
+  )
   const authorization = createAuthorization(
     {
       acceptSignIn,
@@ -356,9 +412,13 @@ export const createAuthorizationServer = (
     upstream,
     resources,
   )
+  const subjectClaim = config.subjectClaim ?? "sub"
   const grants = createGrants(
     {
       acceptSignIn,
+      accessTokenMax: Option(config.lifetimes?.accessTokenMax)
+        .filter((seconds) => seconds > 0)
+        .orElse(() => keys.map(() => DEFAULT_KEYED_ACCESS_TOKEN_MAX)),
       allowPlainPkce,
       defaultAccessTokenLifetime: lifetimes.accessToken,
       issuer: config.baseUrl,
@@ -366,7 +426,7 @@ export const createAuthorizationServer = (
       refreshTokenLifetime: lifetimes.refreshToken,
       scopeKey: config.upstream.scopeKey ?? ((scope) => scope),
       scopes: config.scopes,
-      subjectClaim: config.subjectClaim ?? "sub",
+      subjectClaim,
       widenScopesOnRefresh: config.widenScopesOnRefresh ?? false,
     },
     records,
@@ -374,7 +434,15 @@ export const createAuthorizationServer = (
     upstream,
     signer,
     resources,
-    createClaimsCopier(config.claims ?? false, logger),
+    createClaimsSource(
+      {
+        copyClaims: createClaimsCopier(config.claims ?? false, logger),
+        hook: Option(config.accessTokenClaims),
+        needsSubject: keys.isSome(),
+        subjectClaim,
+      },
+      logger,
+    ),
     logger,
   )
 
@@ -394,6 +462,10 @@ export const createAuthorizationServer = (
     code_challenge_methods_supported: allowPlainPkce ? ["S256", "plain"] : ["S256"],
     grant_types_supported: ["authorization_code", "refresh_token"],
     issuer: config.baseUrl,
+    ...keys.fold(
+      () => ({}),
+      () => ({ jwks_uri: endpoint(JWKS_PATH) }),
+    ),
     registration_endpoint: endpoint("/oauth/register"),
     response_types_supported: ["code"],
     scopes_supported: config.scopes,
@@ -412,6 +484,8 @@ export const createAuthorizationServer = (
     decide: authorization.decide,
     hasSteps: afterSignIn.isSome(),
     issuer: config.baseUrl,
+    /** The public keys, when `accessTokenKeys` is set. */
+    jwks: keys.map((set) => set.jwks),
     metadata,
     pausedSignIn: authorization.pausedSignIn,
     providerName: config.upstream.name,
