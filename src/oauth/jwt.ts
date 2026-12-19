@@ -1,6 +1,12 @@
-// The server's own access and refresh tokens: HS256 JWTs (RFC 7519).
+// The server's own access and refresh tokens: JWTs (RFC 7519), HS256 unless `accessTokenKeys` is set.
 //
-// The format is fixed by the tokens already in clients' hands. FastMCP signed them, so a
+// With `accessTokenKeys`, access tokens are signed with the caller's key instead, in the shape RFC 9068
+// gives them, so a resource server can check them against the JWKS (keys.ts). Refresh tokens stay HS256:
+// only this server reads them, and one signed with a published key would pass elsewhere for an access token.
+// Those new tokens always name their key in `kid`, and no HS256 token does, so `kid` says which check a
+// token gets; the key then says which algorithm, never the token (RFC 8725 §3.1).
+//
+// The HS256 format is fixed by the tokens already in clients' hands. FastMCP signed them, so a
 // token verifies here when it has the header {"alg":"HS256","typ":"JWT"}, carries `jti`,
 // `exp`, `iss` and `aud`, and is signed with HMAC-SHA256 over the signing secret's raw UTF-8
 // bytes. Tokens issued here add `token_use`, so an access token can't stand in for a refresh
@@ -10,6 +16,7 @@ import type { Either } from "functype"
 import { Left, Option, Ref, Right, Try } from "functype"
 
 import { fromBase64Url, fromUtf8, randomBytes, toBase64Url, utf8 } from "../utils/bytes.js"
+import type { KeySet } from "./keys.js"
 import { sameSecret } from "./secrets.js"
 
 export type TokenUse = "access" | "refresh"
@@ -22,7 +29,8 @@ export type TokenClaims = {
   readonly iat: number
   readonly iss: string
   readonly jti: string
-  readonly scope: ReadonlyArray<string>
+  /** A list in an HS256 token, as FastMCP wrote it; one space-separated string in the others (RFC 9068 §2.2.3). */
+  readonly scope?: string | ReadonlyArray<string>
   readonly token_use?: unknown
 }
 
@@ -47,6 +55,8 @@ export type JwtSigner = {
 }
 
 const HEADER = { alg: "HS256", typ: "JWT" } as const
+/** The media type of an RFC 9068 access token. */
+const ACCESS_TOKEN_TYPE = "at+jwt"
 const encodedHeader = toBase64Url(utf8(JSON.stringify(HEADER)))
 
 const decodeSegment = (segment: string): Option<Record<string, unknown>> =>
@@ -81,12 +91,14 @@ export const usableAs =
 
 /**
  * Signs and verifies tokens issued by `issuer`, the server's base URL. `issuesFor` says which
- * audiences are the server's to issue: itself only, unless it has `resources`.
+ * audiences are the server's to issue: itself only, unless it has `resources`. With `keys`, they sign
+ * the access tokens, whose `sub` the caller passes in `extraClaims`.
  */
 export const createJwtSigner = (
   issuer: string,
   secret: string,
   issuesFor: (audience: string) => boolean = (audience) => audience === issuer,
+  keys: Option<KeySet> = Option.none(),
 ): JwtSigner => {
   // Imported on first use, not here: workerd refuses crypto work outside a request, and a
   // Worker builds its server at module scope.
@@ -103,27 +115,71 @@ export const createJwtSigner = (
   const issue = async ({ audience, clientId, extraClaims, lifetime, scope, use }: TokenToIssue) => {
     const iat = nowSeconds()
     const jti = toBase64Url(randomBytes(16))
-    const claims = {
+    const claims = (granted: object) => ({
       aud: audience,
       client_id: clientId,
       exp: iat + lifetime,
       iat,
       iss: issuer,
       jti,
-      scope,
+      ...granted,
       ...extraClaims,
       token_use: use,
+    })
+    const signed = async (header: string, granted: object, sign: (input: string) => Promise<string>) => {
+      const input = `${header}.${toBase64Url(utf8(JSON.stringify(claims(granted))))}`
+      return { jti, token: `${input}.${await sign(input)}` }
     }
-    const payload = toBase64Url(utf8(JSON.stringify(claims)))
-    return { jti, token: `${encodedHeader}.${payload}.${await signature(`${encodedHeader}.${payload}`)}` }
+    return keys
+      .filter(() => use === "access")
+      .fold(
+        () => signed(encodedHeader, { scope }, signature),
+        ({ alg, kid, sign }) =>
+          signed(
+            toBase64Url(utf8(JSON.stringify({ alg, kid, typ: ACCESS_TOKEN_TYPE }))),
+            // RFC 6749 §3.3 has no empty scope: a token without any leaves it out.
+            scope.length > 0 ? { scope: scope.join(" ") } : {},
+            sign,
+          ),
+      )
+  }
+
+  /** A token signed with one of `keys`: an access token, and nothing else. */
+  const verifyKeyed = async (
+    { alg, kid, typ }: Record<string, unknown>,
+    payload: string,
+    input: string,
+    sig: string,
+  ): Promise<Either<string, TokenClaims>> => {
+    const valid = await keys.fold(
+      () => Promise.resolve(false),
+      (set) => (typeof kid === "string" ? set.verify(kid, alg, input, sig) : Promise.resolve(false)),
+    )
+    if (!valid) return Left("bad signature")
+    if (typ !== ACCESS_TOKEN_TYPE) return Left("wrong type")
+    return decodeSegment(payload)
+      .toEither("unreadable claims")
+      .flatMap(checkClaims(issuer, issuesFor))
+      .filterOrElse(
+        (claims) => claims.token_use === "access",
+        () => "not an access token",
+      )
   }
 
   const verify = async (token: string): Promise<Either<string, TokenClaims>> => {
     const segments = token.split(".")
     if (segments.length !== 3) return Left("not a JWT")
     const [header, payload, sig] = segments as [string, string, string]
+    const named = decodeSegment(header)
+    if (named.exists((h) => h.kid !== undefined))
+      return verifyKeyed(
+        named.getOrElse(() => ({})),
+        payload,
+        `${header}.${payload}`,
+        sig,
+      )
     if (!sameSecret(sig, await signature(`${header}.${payload}`))) return Left("bad signature")
-    const algorithm = decodeSegment(header).map((h) => h.alg)
+    const algorithm = named.map((h) => h.alg)
     if (!algorithm.exists((alg) => alg === HEADER.alg)) return Left("unsupported algorithm")
     return decodeSegment(payload).fold(
       () => Left<string, TokenClaims>("unreadable claims"),

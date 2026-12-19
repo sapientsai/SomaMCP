@@ -8,7 +8,8 @@ import type { Fetchable } from "../backend/sdk-clients.js"
 
 const SRC = fileURLToPath(new URL("../../src", import.meta.url))
 
-export const bundleWorker = async (entry: string): Promise<string> => {
+/** `define` replaces names in the Worker with values made by the test, such as a key no file should hold. */
+export const bundleWorker = async (entry: string, define: Record<string, string> = {}): Promise<string> => {
   const result = await build({
     alias: { "@": SRC },
     // workerd provides these itself.
@@ -16,6 +17,7 @@ export const bundleWorker = async (entry: string): Promise<string> => {
     bundle: true,
     // What wrangler resolves for a Worker: the SDK's _shims export picks its workerd stub.
     conditions: ["workerd", "worker", "browser"],
+    define,
     entryPoints: [fileURLToPath(new URL(entry, import.meta.url))],
     format: "esm",
     logLevel: "silent",

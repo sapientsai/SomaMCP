@@ -246,6 +246,9 @@ importers:
       get-port-please:
         specifier: ^3.2.0
         version: 3.2.0
+      jose:
+        specifier: ^6.3.1
+        version: 6.3.1
       miniflare:
         specifier: ^5.20261208.1
         version: 5.20261208.1(@types/node@24.19.5)

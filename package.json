@@ -112,6 +112,7 @@
     "es-module-lexer": "^3.0.5",
     "esbuild": "^0.28.2",
     "get-port-please": "^3.2.0",
+    "jose": "^6.3.1",
     "miniflare": "^5.20261208.1",
     "ts-builds": "^5.0.0",
     "tsdown": "^0.23.10"
