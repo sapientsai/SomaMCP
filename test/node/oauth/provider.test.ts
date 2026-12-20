@@ -2,6 +2,7 @@ import { Option } from "functype"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
+  type AzureProviderConfig,
   createAzureProvider,
   createMemoryStore,
   createOAuthProxyProvider,
@@ -24,8 +25,8 @@ const azure = (overrides: Partial<Parameters<typeof createAzureProvider>[0]> = {
     baseUrl: BASE,
     clientId: "azure-client",
     clientSecret: "azure-secret",
-    encryptionKey: "k",
-    jwtSigningKey: "j",
+    encryptionKey: "an-encryption-key-of-32-characters!",
+    jwtSigningKey: "a-signing-key-of-at-least-32-characters",
     logger: quiet,
     tokenStorage: createMemoryStore(),
     ...overrides,
@@ -147,6 +148,30 @@ describe("startup warnings", () => {
     azure({ logger: { error: () => {}, warn } })
     expect(warn).not.toHaveBeenCalled()
   })
+
+  it.each<[string, Partial<AzureProviderConfig>, string[]]>([
+    ["a short jwtSigningKey", { jwtSigningKey: "hunter2" }, ["jwtSigningKey"]],
+    ["a short encryptionKey", { encryptionKey: "hunter2" }, ["encryptionKey"]],
+    ["an empty encryptionKey", { encryptionKey: "" }, ["encryptionKey"]],
+    [
+      "both a character short",
+      { encryptionKey: "e".repeat(31), jwtSigningKey: "j".repeat(31) },
+      ["jwtSigningKey", "encryptionKey"],
+    ],
+    ["keys of just 32", { encryptionKey: "e".repeat(32), jwtSigningKey: "j".repeat(32) }, []],
+    ["no encryption", { encryptionKey: false }, []],
+    [
+      "a short key that a store with its own encryption leaves unused",
+      { encryptionKey: "hunter2", tokenStorage: createEncryptedStore(createMemoryStore(), "its-own") },
+      [],
+    ],
+  ])("with %s, warn of the short ones, never saying the key, and start", (_name, config, short) => {
+    const warn = vi.fn()
+    expect(() => azure({ ...config, logger: { error: () => {}, warn } })).not.toThrow()
+    const said = warn.mock.calls.map((call) => String(call[0]))
+    expect(said).toEqual(short.map((name) => expect.stringContaining(`${name} is under 32 characters`) as string))
+    expect(said.join()).not.toContain("hunter2")
+  })
 })
 
 describe("the pages", () => {
@@ -231,7 +256,7 @@ describe("revokeUser through the provider", () => {
     const store = createMemoryStore()
     const provider = azure({ tokenStorage: store })
     // The grant and its upstream tokens as the token endpoint would have saved them.
-    const jwt = await createJwtSigner(BASE, "j").issue({
+    const jwt = await createJwtSigner(BASE, "a-signing-key-of-at-least-32-characters").issue({
       audience: BASE,
       clientId: "c",
       lifetime: 3600,
@@ -240,7 +265,7 @@ describe("revokeUser through the provider", () => {
     })
     const now = new Date()
     const expiresAt = new Date(now.getTime() + 3_600_000)
-    const encrypted = createEncryptedStore(store, "k", quiet)
+    const encrypted = createEncryptedStore(store, "an-encryption-key-of-32-characters!", quiet)
     await encrypted.save(`mapping:${jwt.jti}`, {
       clientId: "c",
       createdAt: now,

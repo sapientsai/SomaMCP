@@ -1,6 +1,6 @@
 // Dynamic client registration (RFC 7591), and which redirect URIs a client may register.
 import type { Either } from "functype"
-import { Left, Option, Right, Try } from "functype"
+import { Left, List, Option, Right, Try } from "functype"
 import { z } from "zod"
 
 import type { Logger } from "../types/server.js"
@@ -176,8 +176,8 @@ export type RegistrationResponse = ClientRegistration & {
   token_endpoint_auth_method: string
 }
 
-/** The most refused URIs one warning lists; the body cap still allows hundreds. */
-const MAX_LOGGED_URIS = 10
+/** The most addresses one warning lists; the body cap still allows hundreds. */
+const MAX_LOGGED_ADDRESSES = 10
 
 /** The most characters of one client-sent value a warning keeps. */
 const MAX_LOGGED_CHARS = 200
@@ -187,20 +187,31 @@ const loggable = (value: string): string =>
   JSON.stringify(value.length > MAX_LOGGED_CHARS ? `${value.slice(0, MAX_LOGGED_CHARS)}…` : value)
 
 /**
- * The warning for a refused registration. It names every refused URI, not just the first, so
+ * A refused URI's scheme and host, for a log line. The rest can hold a token or someone's details, and anyone
+ * may send one, so it stays out. Not `origin`, which is null for a native app's scheme.
+ */
+const addressOf = (uri: string): string =>
+  Try(() => new URL(uri)).fold(
+    () => "something that isn't a URL",
+    ({ host, protocol }) => loggable(host === "" ? protocol : `${protocol}//${host}`),
+  )
+
+/**
+ * The warning for a refused registration. It names the address of every refused URI, not just the first, so
  * the allow-list can be fixed in one pass: some clients register URIs on several hosts at once.
  * Everything in it came from the client, so each value is cut short and JSON-quoted.
  */
 const refusalWarning = (refused: ReadonlyArray<string>, request: ClientRegistration): string => {
-  const listed = refused.slice(0, MAX_LOGGED_URIS).map(loggable).join(", ")
-  const more = refused.length > MAX_LOGGED_URIS ? ` and ${refused.length - MAX_LOGGED_URIS} more` : ""
-  const subject = refused.length === 1 ? `redirect URI ${listed} is` : `redirect URIs ${listed}${more} are`
+  const addresses = List(refused.map(addressOf)).distinct().toArray()
+  const listed = addresses.slice(0, MAX_LOGGED_ADDRESSES).join(", ")
+  const more = addresses.length > MAX_LOGGED_ADDRESSES ? ` and ${addresses.length - MAX_LOGGED_ADDRESSES} more` : ""
+  const subject = refused.length === 1 ? "1 redirect URI is" : `${refused.length} redirect URIs are`
   const client = Option(request.client_name).fold(
     () => "",
     (name) => `client ${loggable(name)}, `,
   )
   const total = request.redirect_uris.length
-  return `[somamcp/oauth] registration refused: ${subject} not in allowedRedirectUriPatterns (${client}${total} URI${total === 1 ? "" : "s"} in the request; one refused URI refuses them all)`
+  return `[somamcp/oauth] registration refused: ${subject} not in allowedRedirectUriPatterns: ${listed}${more} (${client}${total} URI${total === 1 ? "" : "s"} in the request; one refused URI refuses them all; paths are left out)`
 }
 
 /** In seconds: how long a client is kept after it registers, and after each completed sign-in or refresh. */

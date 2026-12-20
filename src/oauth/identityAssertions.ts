@@ -230,7 +230,7 @@ export const createAssertionGrant = (
     if (signal.aborted) return Left(Errors.assertionUnchecked())
     steps.enter("accessTokenClaims")
     return (
-      await claimsFor({ claims: assertion.claims, clientId: client.clientId, issuer, resource: audience })
+      await claimsFor({ claims: assertion.claims, clientId: client.clientId, issuer, resource: audience }, signal)
     ).foldAsync<Either<OAuthError, AssertionToken>>(
       (failed) => Left(failed),
       async (outcome) => {

@@ -26,6 +26,7 @@ import { createRecords } from "./records.js"
 import { createRemoteCache } from "./remoteCache.js"
 import { canonicalResource, createResources, sameResource } from "./resources.js"
 import { type AfterSignIn, createNextStep } from "./steps.js"
+import { MIN_KEY_LENGTH } from "./stores/keyed.js"
 import { isEncryptedStore } from "./stores/sealed.js"
 import type { TokenStore } from "./stores/types.js"
 import { createUpstream, type UpstreamConfig } from "./upstream.js"
@@ -80,7 +81,8 @@ export type Lifetimes = {
  *   `acceptSignIn`. A refusal ends the sign-in or the session with `invalid_grant`. If it throws, or
  *   returns a claim the server sets itself (`aud`, `client_id`, `exp`, `iat`, `iss`, `jti`, `nbf`, `scope`,
  *   `token_use`), nothing is issued and the error is logged: the client gets `server_error`, and can try
- *   the same code or refresh token again. Give it a timeout of its own. Like `acceptSignIn`, it doesn't
+ *   the same code or refresh token again. Its second argument's `signal` aborts when an assertion's
+ *   time is up; a sign-in and a refresh bring none, so give them a timeout. Like `acceptSignIn`, it doesn't
  *   run for a refresh answered again within `refreshRetryWindow`, or for an MCP call.
  * - `accessTokenKeys` — sign access tokens with a key of yours, ES256 or RS256, and publish the public
  *   half at `/.well-known/jwks.json`, so a resource server that isn't somamcp, such as a gateway, can
@@ -108,7 +110,7 @@ export type Lifetimes = {
  *   on its origin. A `*` port and plain http are for loopback hosts only. Creating the server
  *   throws on a pattern outside these rules. Unset allows loopback URIs only; `[]` allows none.
  *   A registration is all or nothing: one URI off the list refuses the whole request, and the
- *   server logs a warning naming the refused URIs, up to ten. Some clients register URIs on several hosts
+ *   server logs a warning with the scheme and host of those it refused, up to ten. Some clients register URIs on several hosts
  *   at once; Gemini lists `oauth-redirect.googleusercontent.com`,
  *   `oauth-redirect-sandbox.googleusercontent.com` and `oauth-redirect-test.googleusercontent.com`,
  *   so all three must be allowed.
@@ -131,7 +133,8 @@ export type Lifetimes = {
  *   refresh. Unset, no document is fetched.
  * - `consentRequired` — show the consent page before the provider's sign-in. Defaults to true.
  * - `encryptionKey` — encrypts the store's contents. Unset generates one per process, so
- *   stored tokens do not survive a restart; `false` stores them unencrypted.
+ *   stored tokens do not survive a restart; `false` stores them unencrypted. Use a random one of at
+ *   least 32 characters: the server warns about a shorter one.
  * - `identityAssertions` — take an issuer's word for who a user is, through the JWT bearer grant (RFC 7523),
  *   so Claude's auto-connect needs no sign-in screen. People can still sign in as before. `trustedIssuers`
  *   lists whom to trust, and `accessTokenClaims` alone decides who gets in: `acceptSignIn`, and the Azure
@@ -142,7 +145,7 @@ export type Lifetimes = {
  *   a store that lacks `add`. The store must outlive the process and be shared by every instance, or a
  *   copied assertion works again.
  * - `jwtSigningKey` — signs issued tokens. Unset generates one per process, so tokens stop
- *   working on restart.
+ *   working on restart. Use a random one of at least 32 characters: the server warns about a shorter one.
  * - `refreshRetryWindow` — seconds after a refresh during which its used refresh token, sent
  *   again by the same client (or by a request naming none), gets the same answer instead of
  *   `invalid_grant`. It saves the sign-in of a client whose connection dropped before the answer
@@ -290,6 +293,17 @@ const required = (name: string): never => {
 const checkSigningKey = (key: string | undefined): void => {
   if (key === "")
     throw new Error("[somamcp/oauth] jwtSigningKey is empty. Set a random key, or leave it unset to generate one.")
+}
+
+/**
+ * A short key can be guessed, at leisure, from one token or stored value. Only a warning: refusing it would stop
+ * a server that runs today, and a new key signs everyone out. The portable entry, which came later, refuses it.
+ */
+const warnIfShort = (name: string, key: string | false | undefined, logger: Pick<Logger, "warn">): void => {
+  if (typeof key === "string" && key.length < MIN_KEY_LENGTH)
+    logger.warn(
+      `[somamcp/oauth] ${name} is under ${MIN_KEY_LENGTH} characters, so it could be guessed. Use a random one, such as \`openssl rand -base64 32\` prints. Changing it signs everyone out.`,
+    )
 }
 
 /** @interop Refused when the server is created: the factory has no other way to report a bad config. */
@@ -445,6 +459,9 @@ export const createAuthorizationServer = (
     )
   if (config.jwtSigningKey === undefined)
     logger.warn("[somamcp/oauth] no jwtSigningKey: issued tokens will stop working on restart.")
+  warnIfShort("jwtSigningKey", config.jwtSigningKey, logger)
+  // A store that encrypts by itself doesn't use this one.
+  if (!isEncryptedStore(plainStore)) warnIfShort("encryptionKey", config.encryptionKey, logger)
   const store =
     config.encryptionKey === false || isEncryptedStore(plainStore)
       ? plainStore

@@ -159,7 +159,7 @@ const setup = (overrides: Partial<OAuthProxyConfig> = {}) => {
       return (pages.get(url) ?? (() => json({}, 404)))()
     },
     identityAssertions: { trustedIssuers: [{ issuer: ISSUER }] },
-    jwtSigningKey: "k",
+    jwtSigningKey: "a-signing-key-of-at-least-32-characters",
     logger,
     resources: [GATEWAY],
     scopes: ["openid", "offline_access", "User.Read", "Mail.Read"],
@@ -172,9 +172,9 @@ const setup = (overrides: Partial<OAuthProxyConfig> = {}) => {
       tokenEndpoint: TOKEN,
     },
     ...overrides,
-    accessTokenClaims: (user) => {
+    accessTokenClaims: (user, context) => {
       seen.push(user)
-      return hook(user)
+      return hook(user, context)
     },
   })
   closers.push(() => auth.close?.())
@@ -537,6 +537,75 @@ describe("the hook", () => {
     )
   })
 
+  /** A hook that waits for its signal, then fails with what `failure` makes of the signal's reason. */
+  const stopping = (failure: (reason: unknown) => unknown) => {
+    const signals: Array<AbortSignal | undefined> = []
+    const asked = Promise.withResolvers<void>()
+    const hook: AccessTokenClaims = (_user, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signals.push(signal)
+        signal?.addEventListener("abort", () => reject(failure(signal.reason) as Error))
+        asked.resolve()
+      })
+    return { asked: asked.promise, hook, signals }
+  }
+
+  it.each<[string, (reason: unknown) => unknown]>([
+    ["as fetch does, with the signal's reason", (reason) => reason],
+    ["as Node's own calls do, with an AbortError", () => Object.assign(new Error("stopped"), { name: "AbortError" })],
+  ])("can stop when the time is up, %s, and the log says so once", async (_name, failure) => {
+    fakeTimers()
+    const { asked, hook, signals } = stopping(failure)
+    const { exchange, logger } = setup({ accessTokenClaims: hook })
+    const answer = exchange()
+    await asked
+    await vi.advanceTimersByTimeAsync(7_999)
+    expect(signals.map((signal) => signal?.aborted)).toEqual([false])
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await answer).said).toContain("503 server_error")
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true])
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("still in accessTokenClaims ("))
+  })
+
+  it("still has a failure of its own logged after the give-up, which may say what was slow", async () => {
+    fakeTimers()
+    const { asked, hook } = stopping(() => new Error("directory down"))
+    const { exchange, logger } = setup({ accessTokenClaims: hook })
+    const answer = exchange()
+    await asked
+    await vi.advanceTimersByTimeAsync(8_000)
+    await answer
+    expect(logger.error.mock.calls.map(([said]) => String(said))).toEqual([
+      expect.stringContaining("took over 8 seconds"),
+      expect.stringContaining("accessTokenClaims failed"),
+    ])
+  })
+
+  it("has an AbortError of its own logged while there is time", async () => {
+    const { exchange, logger } = setup({
+      accessTokenClaims: () => Promise.reject(Object.assign(new Error("stopped"), { name: "AbortError" })),
+    })
+    expect((await exchange()).said).toContain("503 server_error")
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("accessTokenClaims failed"),
+      expect.anything(),
+    )
+  })
+
+  it("is never told to stop once it has answered in time", async () => {
+    fakeTimers()
+    const signals: Array<AbortSignal | undefined> = []
+    const { exchange } = setup({
+      accessTokenClaims: (user, context) => {
+        signals.push(context.signal)
+        return directory(user, context)
+      },
+    })
+    expect((await exchange()).status).toBe(200)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(signals.map((signal) => signal?.aborted)).toEqual([false])
+  })
+
   it("names the step when the store, and not the hook, is what hangs", async () => {
     fakeTimers()
     const asked = Promise.withResolvers<void>()
@@ -578,7 +647,7 @@ describe("the hook", () => {
     const hook = vi.fn<AccessTokenClaims>(directory).mockImplementationOnce(async (user) => {
       asked.resolve()
       await late.promise
-      return directory(user)
+      return directory(user, {})
     })
     const store = createMemoryStore()
     const add = vi.spyOn(store, "add" as never)
@@ -637,7 +706,7 @@ describe("the hook", () => {
           await late.promise
           return real(...args)
         })
-        return directory(user)
+        return directory(user, {})
       },
       store: { ...store, delete: (key) => store.delete(key).then(() => released.resolve()) },
     })
@@ -661,7 +730,7 @@ describe("the hook", () => {
         const turn = count.now++
         asked[turn]?.resolve()
         await turns[turn]?.promise
-        return directory(user)
+        return directory(user, {})
       },
     })
     // Dead, skew included, two seconds from now.

@@ -55,6 +55,24 @@ describe("within", () => {
     expect(await answer).toEqual(Left("late"))
     expect(late).toHaveBeenCalledOnce()
   })
+
+  it("answers before it aborts, so a listener that throws can't cost the client its answer", async () => {
+    const abortedYet: boolean[] = []
+    const answer = within(
+      (signal) => {
+        signal.addEventListener("abort", () => abortedYet.push(signal.aborted))
+        return never()
+      },
+      100,
+      () => {
+        abortedYet.push(false)
+        return "late"
+      },
+    )
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await answer).toEqual(Left("late"))
+    expect(abortedYet).toEqual([false, true])
+  })
 })
 
 describe("createSteps", () => {
