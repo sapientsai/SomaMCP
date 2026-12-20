@@ -302,13 +302,17 @@ describe("accessTokenClaims", () => {
     expect([exp, iat, jti].every((value) => value !== undefined)).toBe(true)
     expect(own).toEqual({ roles: ["admin", "editor"], sub: "dir-1", username: "ada" })
     expect(readClaims(tokens.refresh_token ?? "").orThrow()).not.toHaveProperty("roles")
-    expect(hook).toHaveBeenCalledWith({
-      claims: ADA,
-      clientId,
-      resource: BASE,
-      tokens: expect.objectContaining({ accessToken: "a1" }),
-      via: "sign-in",
-    })
+    expect(hook).toHaveBeenCalledWith(
+      {
+        claims: ADA,
+        clientId,
+        resource: BASE,
+        tokens: expect.objectContaining({ accessToken: "a1" }),
+        via: "sign-in",
+      },
+      // No signal: nothing limits how long a sign-in waits, and one that never aborts would look as if it did.
+      {},
+    )
   })
 
   it("works with HS256 tokens too, which need no sub", async () => {

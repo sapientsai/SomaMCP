@@ -250,7 +250,7 @@ describe("dynamic client registration (RFC 7591)", () => {
     return { logger, warnings }
   }
 
-  it("logs one warning naming every refused URI, the client and the count", async () => {
+  it("logs one warning with where every refused URI goes, the client and the count", async () => {
     const { logger, warnings } = warningsLogger()
     const server = createTestServer(createFakeProvider(), { logger })
     const refused = await server.register({
@@ -259,7 +259,7 @@ describe("dynamic client registration (RFC 7591)", () => {
     })
     expect(left(refused)).toEqual({ _tag: "RedirectUriNotAllowed", uri: "https://evil.example/a" })
     expect(warnings).toEqual([
-      '[somamcp/oauth] registration refused: redirect URIs "https://evil.example/a", "https://evil.example/b" are not in allowedRedirectUriPatterns (client "Gemini", 3 URIs in the request; one refused URI refuses them all)',
+      '[somamcp/oauth] registration refused: 2 redirect URIs are not in allowedRedirectUriPatterns: "https://evil.example" (client "Gemini", 3 URIs in the request; one refused URI refuses them all; paths are left out)',
     ])
     server.close()
   })
@@ -269,15 +269,15 @@ describe("dynamic client registration (RFC 7591)", () => {
     const server = createTestServer(createFakeProvider(), { logger })
     await server.register({ redirect_uris: ["https://evil.example/cb"] })
     expect(warnings).toEqual([
-      '[somamcp/oauth] registration refused: redirect URI "https://evil.example/cb" is not in allowedRedirectUriPatterns (1 URI in the request; one refused URI refuses them all)',
+      '[somamcp/oauth] registration refused: 1 redirect URI is not in allowedRedirectUriPatterns: "https://evil.example" (1 URI in the request; one refused URI refuses them all; paths are left out)',
     ])
     server.close()
   })
 
-  it("keeps the warning to one line and ten URIs, whatever the client sends", async () => {
+  it("keeps the warning to one line and ten addresses, whatever the client sends", async () => {
     const { logger, warnings } = warningsLogger()
     const server = createTestServer(createFakeProvider(), { logger })
-    const uris = Array.from({ length: 12 }, (_, i) => `https://evil.example/${i}\nforged`)
+    const uris = Array.from({ length: 12 }, (_, i) => `https://evil-${i}.example/\nforged`)
     await server.register({ client_name: "x\n[somamcp/oauth] forged", redirect_uris: uris })
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).not.toContain("\n")
@@ -291,11 +291,30 @@ describe("dynamic client registration (RFC 7591)", () => {
     const server = createTestServer(createFakeProvider(), { logger })
     await server.register({
       client_name: "n".repeat(5000),
-      redirect_uris: [`https://evil.example/${"p".repeat(5000)}`],
+      redirect_uris: [`https://${"h".repeat(5000)}.example/cb`],
     })
     expect(warnings).toHaveLength(1)
     expect(warnings[0]?.length).toBeLessThan(700)
     expect(warnings[0]).toContain(`"${"n".repeat(200)}…"`)
+    server.close()
+  })
+
+  it("logs only the scheme and host of a refused URI, because the rest can hold a secret", async () => {
+    const { logger, warnings } = warningsLogger()
+    const server = createTestServer(createFakeProvider(), { logger })
+    await server.register({
+      redirect_uris: [
+        "https://secret:secret@evil.example:8443/secret?token=secret#secret",
+        "com.example.app:/secret?token=secret",
+        "myapp://token=secret/cb",
+        "data:text/plain,secret",
+        "blob:https://secret.example/secret",
+        "secret, and not a URL",
+      ],
+    })
+    expect(warnings).toEqual([
+      '[somamcp/oauth] registration refused: 6 redirect URIs are not in allowedRedirectUriPatterns: "https://evil.example:8443", "com.example.app:", "myapp:", "data:", "blob:", something that isn\'t a URL (6 URIs in the request; one refused URI refuses them all; paths are left out)',
+    ])
     server.close()
   })
 

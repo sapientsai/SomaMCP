@@ -265,7 +265,7 @@ server.addTool({
 await server.start({ httpStream: { host: "0.0.0.0", port: 3000 }, transportType: "httpStream" })
 ```
 
-**Allow every redirect host a client registers.** A client registers its redirect URIs in one request, and one URI off `allowedRedirectUriPatterns` refuses them all. Some clients list several hosts at once. Gemini, for example, registers URIs on `oauth-redirect.googleusercontent.com`, `oauth-redirect-sandbox.googleusercontent.com` and `oauth-redirect-test.googleusercontent.com`, so all three must be on the list. The server logs a warning for each refused registration that names the URIs it refused, up to ten.
+**Allow every redirect host a client registers.** A client registers its redirect URIs in one request, and one URI off `allowedRedirectUriPatterns` refuses them all. Some clients list several hosts at once. Gemini, for example, registers URIs on `oauth-redirect.googleusercontent.com`, `oauth-redirect-sandbox.googleusercontent.com` and `oauth-redirect-test.googleusercontent.com`, so all three must be on the list. The server logs a warning for each refused registration, with the scheme and host of the URIs it refused, up to ten. It leaves out their paths and queries, which can hold private data, and gives only the scheme when that isn't `http` or `https`.
 
 **Use the tenant's GUID and `openid`.** With both, Microsoft sends an id token, the session knows who signed in, and accounts from other tenants are refused. With `common` or without `openid`, any account Entra ID lets sign in to the app gets a session, and nothing says whose it is. The server warns at startup when `openid` is missing.
 
@@ -543,6 +543,7 @@ Behaviour to know about:
 - **A sign-in must pass the consent page.** A callback for a request that was never approved is refused. This is defence in depth: the real protection is the random transaction id and the redirect-URI allow-list, because nothing ties the consent POST to the browser that showed the page.
 - **Issued JWTs carry no claims from Microsoft by default.** Tools get the user from `session`, and clients treat the token as opaque. FastMCP copied every simple claim, which put each user's name, sign-in name and IP address into bearer tokens. Set `accessTokenClaims` to choose them, or `claims` to copy some (`true`, or a policy with `allow`, `block` and `prefix`). It reads the id token, and the access token unless `fromAccessToken: false`; Microsoft says clients should treat that one as opaque. `aud`, `client_id`, `exp`, `iat`, `iss`, `jti`, `nbf`, `scope` and `token_use` are never copied.
 - **Without `jwtSigningKey` or `encryptionKey`, a random key is generated per process**, so sign-ins and stored tokens do not survive a restart. The server warns at startup when `jwtSigningKey` is missing, and when `encryptionKey` is missing for a store you passed in.
+- **Make each key a random string of at least 32 characters,** such as `openssl rand -base64 32`. The server warns at startup about a shorter one, because it could be guessed. Changing either key signs everyone out.
 - **A value that will not decrypt is logged**, so a changed `encryptionKey` shows up in the logs instead of silently signing everyone out.
 
 Not supported: passthrough mode (handing clients the provider's own tokens), GitHub or Google presets, and checking the provider's id token against its JWKS.
@@ -614,11 +615,13 @@ The MCP server it opens must check tokens by itself against your published keys:
 
 ```typescript
 const auth = createOAuthProxyProvider({
-  accessTokenClaims: async (user) => {
+  accessTokenClaims: async (user, context) => {
+    // An assertion brings a signal that stops the lookup when its time is up. A sign-in doesn't.
+    const signal = context.signal ?? AbortSignal.timeout(5_000)
     const person =
       user.via === "assertion"
-        ? await directory.findByVerifiedEmail(String(user.claims.email ?? "").toLowerCase())
-        : await directory.find(String(user.claims.sub))
+        ? await directory.findByVerifiedEmail(String(user.claims.email ?? "").toLowerCase(), { signal })
+        : await directory.find(String(user.claims.sub), { signal })
     return person ? { claims: { roles: person.roles, sub: person.id } } : { refuse: "You have no account here." }
   },
   accessTokenKeys: JSON.parse(env.ACCESS_TOKEN_KEYS),
@@ -651,7 +654,7 @@ Worth knowing:
 - **The client signs for itself** with `private_key_jwt`. Claude does, from a second document of its own. A client whose document has that method must then use it for ordinary sign-ins too, and Claude does that as well. Its refresh tokens need the proof from then on: turn `identityAssertions` off, and it has to sign in again. A registered client can't use this grant.
 - **The token** lasts an hour at most, with no refresh token: Claude sends a new assertion. It is for a resource server that checks tokens by itself. It opens nothing on this server's own `/mcp`, and `revokeUser` doesn't reach it.
 - **Every refresh by a client with a document reads that document,** from the store while it is fresh. While the client's host is down, the last copy serves for a day. If the host says the document is gone, the refresh is refused and the refresh token is kept.
-- **The whole exchange has 8 seconds,** your hook included, because Claude waits 10. After that the client gets `server_error`, and the log names the step that was still running and how long each one took. Nothing stops your hook, so give its own requests a time limit.
+- **The whole exchange has 8 seconds,** your hook included, because Claude waits 10. After that the client gets `server_error`, and the log names the step that was still running and how long each one took. Your hook gets a `signal` in its second argument that aborts at that moment: pass it to the requests the hook makes, because nothing else stops them.
 - **Don't tie an MCP session to one access token** on the resource server: Claude can get a new token while it keeps its session. If you must, answer 404 when the tie breaks, so the client starts a new session. somamcp keeps no sessions.
 
 ## Content-Array Tool Returns
@@ -1216,7 +1219,7 @@ somamcp 2.0 drops FastMCP. If you need FastMCP, stay on somamcp `^1.5`, which ha
 
 - `createAzureProvider`, `createOAuthProxyProvider`, `createResourceServerProvider`, `publicJwks`
 - Stores: `createDiskStore`, `createMemoryStore`, `createEncryptedStore`
-- Types: `AzureProviderConfig`, `AzureSession`, `OAuthAuthProvider` (adds `sessionFor(bearer, resource?)`, `upstreamTokens(bearer, resource?)`, `pausedSignIn(request, transactionId)`, `revokeUser(subject)` and `close()`), `OAuthSession`, `OAuthProxyConfig`, `ResourceServerConfig`, `AcceptSignIn`, `SignInContext`, `AccessTokenClaims`, `AccessTokenUser`, `AccessTokenAnswer`, `AccessTokenKeys`, `AccessTokenKey`, `Jwks`, `PublicJwk`, `AfterSignIn`, `SignInStep`, `UpstreamConfig`, `Lifetimes`, `ClaimsPolicy`, `OAuthError`, `TokenStore`, `DiskStoreOptions`, `UpstreamTokens`
+- Types: `AzureProviderConfig`, `AzureSession`, `OAuthAuthProvider` (adds `sessionFor(bearer, resource?)`, `upstreamTokens(bearer, resource?)`, `pausedSignIn(request, transactionId)`, `revokeUser(subject)` and `close()`), `OAuthSession`, `OAuthProxyConfig`, `ResourceServerConfig`, `AcceptSignIn`, `SignInContext`, `AccessTokenClaims`, `AccessTokenUser`, `AccessTokenContext`, `AccessTokenAnswer`, `AccessTokenKeys`, `AccessTokenKey`, `Jwks`, `PublicJwk`, `AfterSignIn`, `SignInStep`, `UpstreamConfig`, `Lifetimes`, `ClaimsPolicy`, `OAuthError`, `TokenStore`, `DiskStoreOptions`, `UpstreamTokens`
 
 **OAuth server** (`somamcp/oauth`)
 

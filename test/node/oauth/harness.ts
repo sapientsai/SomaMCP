@@ -69,9 +69,9 @@ export const createTestServer = (
   createAuthorizationServer({
     allowedRedirectUriPatterns: ["https://claude.ai/*", "http://localhost:*"],
     baseUrl: BASE,
-    encryptionKey: "test-encryption-key",
+    encryptionKey: "an-encryption-key-of-32-characters!",
     fetch: provider.fetch,
-    jwtSigningKey: "test-signing-key",
+    jwtSigningKey: "a-signing-key-of-at-least-32-characters",
     logger: quiet,
     scopes: ["openid", "User.Read"],
     // Made only when the test does not bring its own, so no stray timer is left running.

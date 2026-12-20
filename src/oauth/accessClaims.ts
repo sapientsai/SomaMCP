@@ -43,7 +43,17 @@ export type AccessTokenUser =
 /** The claims the token carries, or why this user gets none. */
 export type AccessTokenAnswer = { readonly claims: Readonly<Record<string, unknown>> } | { readonly refuse: string }
 
-export type AccessTokenClaims = (user: AccessTokenUser) => AccessTokenAnswer | Promise<AccessTokenAnswer>
+/**
+ * `signal` aborts when the time for the answer is up, so pass it on to what the hook waits for. Only an
+ * assertion's exchange has such a limit (8 seconds in all). A sign-in and a refresh wait for as long as the
+ * hook takes and bring no signal, so give them a limit: `signal ?? AbortSignal.timeout(5_000)`.
+ */
+export type AccessTokenContext = { readonly signal?: AbortSignal }
+
+export type AccessTokenClaims = (
+  user: AccessTokenUser,
+  context: AccessTokenContext,
+) => AccessTokenAnswer | Promise<AccessTokenAnswer>
 
 type Claims = Readonly<Record<string, unknown>>
 
@@ -62,21 +72,28 @@ export type ClaimsSource = (signIn: {
 }) => Promise<Either<OAuthError, ClaimsOutcome>>
 
 /** The same for an identity assertion, which has no provider tokens and gets no refresh token. */
-export type AssertionClaimsSource = (assertion: {
-  claims: Claims
-  clientId: string
-  issuer: string
-  resource: string
-}) => Promise<Either<OAuthError, ClaimsOutcome>>
+export type AssertionClaimsSource = (
+  assertion: {
+    claims: Claims
+    clientId: string
+    issuer: string
+    resource: string
+  },
+  signal: AbortSignal,
+) => Promise<Either<OAuthError, ClaimsOutcome>>
 
 /** Asks the hook. Right: its answer, usable. Left: why it isn't, which is a failure and not a refusal. */
-const askHook = async (ask: AccessTokenClaims, user: AccessTokenUser): Promise<Either<unknown, AccessTokenAnswer>> =>
+const askHook = async (
+  ask: AccessTokenClaims,
+  user: AccessTokenUser,
+  context: AccessTokenContext,
+): Promise<Either<unknown, AccessTokenAnswer>> =>
   // Inside `then`, so a hook that throws is handled as one that rejects, and so is an answer that
   // throws when it is read, such as from a getter.
   (
     await Try.fromPromise(
       Promise.resolve()
-        .then(() => ask(user))
+        .then(() => ask(user, context))
         .then(readAnswer),
     )
   ).fold<Either<unknown, AccessTokenAnswer>>(
@@ -89,11 +106,15 @@ const hookFailed = (logger: Pick<Logger, "error">, why: unknown): Either<OAuthEr
   return Left(Errors.signInUnchecked())
 }
 
+/** Whether `why` is only the hook stopping when its time was up, which the give-up has logged already. */
+const isStopped = (why: unknown, signal: AbortSignal): boolean =>
+  signal.aborted && (why === signal.reason || (why instanceof Error && why.name === "AbortError"))
+
 export const createAssertionClaims =
   (ask: AccessTokenClaims, logger: Pick<Logger, "error">): AssertionClaimsSource =>
-  async (assertion) =>
-    (await askHook(ask, { ...assertion, via: "assertion" })).fold(
-      (why) => hookFailed(logger, why),
+  async (assertion, signal) =>
+    (await askHook(ask, { ...assertion, via: "assertion" }, { signal })).fold(
+      (why) => (isStopped(why, signal) ? Left(Errors.assertionUnchecked()) : hookFailed(logger, why)),
       (usable) =>
         Right<OAuthError, ClaimsOutcome>(
           "refuse" in usable
@@ -168,7 +189,7 @@ export const createClaimsSource = (
         return Promise.resolve(withSubject(copied, known, copied))
       },
       async (ask) =>
-        (await askHook(ask, { claims: identity, clientId, resource, tokens, via: "sign-in" })).fold(
+        (await askHook(ask, { claims: identity, clientId, resource, tokens, via: "sign-in" }, {})).fold(
           (why) => hookFailed(logger, why),
           (usable) =>
             "refuse" in usable
