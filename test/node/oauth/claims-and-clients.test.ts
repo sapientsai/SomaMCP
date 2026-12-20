@@ -291,7 +291,7 @@ describe("dynamic client registration (RFC 7591)", () => {
     const server = createTestServer(createFakeProvider(), { logger })
     await server.register({
       client_name: "n".repeat(5000),
-      redirect_uris: [`myapp://${"h".repeat(5000)}/cb`],
+      redirect_uris: [`https://${"h".repeat(5000)}.example/cb`],
     })
     expect(warnings).toHaveLength(1)
     expect(warnings[0]?.length).toBeLessThan(700)
@@ -306,14 +306,14 @@ describe("dynamic client registration (RFC 7591)", () => {
       redirect_uris: [
         "https://secret:secret@evil.example:8443/secret?token=secret#secret",
         "com.example.app:/secret?token=secret",
-        "myapp://host/secret",
+        "myapp://token=secret/cb",
         "data:text/plain,secret",
         "blob:https://secret.example/secret",
         "secret, and not a URL",
       ],
     })
     expect(warnings).toEqual([
-      '[somamcp/oauth] registration refused: 6 redirect URIs are not in allowedRedirectUriPatterns: "https://evil.example:8443", "com.example.app:", "myapp://host", "data:", "blob:", something that isn\'t a URL (6 URIs in the request; one refused URI refuses them all; paths are left out)',
+      '[somamcp/oauth] registration refused: 6 redirect URIs are not in allowedRedirectUriPatterns: "https://evil.example:8443", "com.example.app:", "myapp:", "data:", "blob:", something that isn\'t a URL (6 URIs in the request; one refused URI refuses them all; paths are left out)',
     ])
     server.close()
   })

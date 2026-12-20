@@ -18,9 +18,8 @@ export const within = <E, A>(
     const controller = new AbortController()
     const work = start(controller.signal)
     const timer = setTimeout(() => {
-      // First, because a caller's hook listens to the signal too, and a listener may throw.
-      resolve(Left(late()))
       controller.abort(new DOMException(`No answer within ${ms} ms.`, "TimeoutError"))
+      resolve(Left(late()))
     }, ms)
     work.finally(() => clearTimeout(timer)).then(resolve, reject)
   })

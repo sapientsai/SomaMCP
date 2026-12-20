@@ -188,12 +188,13 @@ const loggable = (value: string): string =>
 
 /**
  * A refused URI's scheme and host, for a log line. The rest can hold a token or someone's details, and anyone
- * may send one, so it stays out. Not `origin`, which is null for a native app's scheme.
+ * may send one, so it stays out. So does a host under any other scheme, such as a native app's: it can be any
+ * text, and no pattern takes it.
  */
 const addressOf = (uri: string): string =>
   Try(() => new URL(uri)).fold(
     () => "something that isn't a URL",
-    ({ host, protocol }) => loggable(host === "" ? protocol : `${protocol}//${host}`),
+    ({ host, protocol }) => loggable(/^https?:$/.test(protocol) ? `${protocol}//${host}` : protocol),
   )
 
 /**
