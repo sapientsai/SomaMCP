@@ -202,7 +202,7 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: ^2.1.11
-        version: 2.1.11(hono@5.0.2)
+        version: 2.1.11(hono@5.0.5)
       '@modelcontextprotocol/client':
         specifier: ~2.5.0
         version: 2.5.0
@@ -217,7 +217,7 @@ importers:
         version: 2.6.0(functype@2.6.0)
       hono:
         specifier: ^5.0.2
-        version: 5.0.2
+        version: 5.0.5
       jose:
         specifier: ^6.3.1
         version: 6.3.1
@@ -2337,8 +2337,8 @@ packages:
     resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
-  hono@5.0.2:
-    resolution: {integrity: sha512-vaAqPgcBs82Oe037YZbFX8gzufCZ6iUQWuRRbAdOI1Gw2CWXaJ0Ytdi0BAFyiKfMn6t7HimkOWtpldE9ne547w==}
+  hono@5.0.5:
+    resolution: {integrity: sha512-mvf36xYOsOlniL5LK7y1wyFKoF3YjoMDn82/IXNgTsYy9XXkpgr3/sfasrgo+ezNMwFjdS9uTOIjiHvtSztumw==}
     engines: {node: '>=22.12.0'}
 
   hookable@6.1.2:
@@ -3467,9 +3467,9 @@ snapshots:
     dependencies:
       hono: 4.13.26
 
-  '@hono/node-server@2.1.11(hono@5.0.2)':
+  '@hono/node-server@2.1.11(hono@5.0.5)':
     dependencies:
-      hono: 5.0.2
+      hono: 5.0.5
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -4848,7 +4848,7 @@ snapshots:
 
   hono@4.13.26: {}
 
-  hono@5.0.2: {}
+  hono@5.0.5: {}
 
   hookable@6.1.2: {}
 
