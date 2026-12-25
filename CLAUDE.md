@@ -20,7 +20,7 @@ pnpm dev                                   # Watch mode build
 pnpm typecheck                             # TypeScript type checking only
 ```
 
-All scripts delegate to `ts-builds` (centralized TypeScript toolchain). Build config is in `tsdown.config.ts`, TS config extends `ts-builds/tsconfig`.
+All scripts delegate to `ts-builds` (centralized TypeScript toolchain). Lint runs Oxlint (`oxlint.config.ts`, the `ts-builds/oxlint-functype` preset) and format runs oxfmt. `tsc` is TypeScript 7.1 from `@typescript/native`, and `typescript` 6 stays for tsdown. Build config is in `tsdown.config.ts`, TS config extends `ts-builds/tsconfig`.
 
 ## Architecture
 
