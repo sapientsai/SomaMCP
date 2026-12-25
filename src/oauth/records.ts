@@ -196,7 +196,8 @@ export type AuthorizationCode = z.infer<typeof codeSchema>
 export type TokenGrant = z.infer<typeof grantSchema>
 
 export type Redemption =
-  { readonly _tag: "Active"; readonly code: AuthorizationCode } | { readonly _tag: "Spent"; readonly expiresAt: Date }
+  | { readonly _tag: "Active"; readonly code: AuthorizationCode }
+  | { readonly _tag: "Spent"; readonly expiresAt: Date }
 
 const decode = <S extends z.ZodType>(schema: S, value: unknown): Option<z.infer<S>> => {
   const parsed = schema.safeParse(value)

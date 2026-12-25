@@ -95,7 +95,6 @@
     "jose": "^6.3.1",
     "zod": "^4.6.7"
   },
-  "prettier": "ts-builds/prettier",
   "peerDependencies": {
     "@opentelemetry/api": "^1.9.0"
   },
@@ -110,12 +109,17 @@
     "@opentelemetry/context-async-hooks": "^3.1.2",
     "@opentelemetry/sdk-trace": "^3.1.2",
     "@types/node": "^24.19.5",
+    "@typescript/native": "npm:typescript@7.1.2",
     "es-module-lexer": "^3.0.5",
     "esbuild": "^0.28.2",
     "get-port-please": "^3.2.0",
     "miniflare": "^5.20261208.1",
-    "ts-builds": "^5.0.0",
-    "tsdown": "^0.23.10"
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "ts-builds": "^5.1.0",
+    "tsdown": "^0.23.10",
+    "typescript": "^6.0.3"
   },
   "packageManager": "pnpm@12.15.0+sha512.b3951d6d6ff4a9f13dc7cf56cd28d2b8eb37dbcc9c68e52e1e1191873ea9f82a017287ab50baadc5ccc494f036c67c0e47eb13608c2fa36f47711b61ea128e61"
 }
