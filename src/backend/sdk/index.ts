@@ -44,6 +44,9 @@ const calledTools = (message: unknown): ReadonlyArray<string> =>
     return call?.method === "tools/call" && typeof call.params?.name === "string" ? [call.params.name] : []
   })
 
+/** Whether a listener on `host` is reached only from this machine. Unset is `localhost`; blank is every interface. */
+const isLoopback = (host = "localhost"): boolean => /^(localhost|127(\.\d{1,3}){3}|::1)$/i.test(host)
+
 const parseJson = (text: string): Option<unknown> => Try(() => JSON.parse(text) as unknown).toOption()
 
 const nodeOnly = (transportType: TransportConfig["transportType"]): Promise<never> =>
@@ -336,8 +339,22 @@ export const buildSdkBackend = <T extends SessionAuth = SessionAuth>(
     return serve.stdio(() => serverFor(session, true, true), transport, logSdkError)
   }
 
+  /**
+   * An open port with nobody checking callers looks exactly like a working server, so say it.
+   * On the console without a `logger`: this is the one warning a silent server must still give.
+   */
+  const warnIfOpen = (http: HttpStreamConfig): void => {
+    if (authenticate.isSome() || isLoopback(http.host)) return
+    const message = `[somamcp] Listening on ${http.host === "" ? "every interface" : http.host} with no \`authenticate\`: anyone who can reach port ${http.port} can call every tool. Require a token with createHttpAccess from "somamcp/node", or listen on "localhost".`
+    logger.fold(
+      () => console.warn(message),
+      (l) => l.warn(message),
+    )
+  }
+
   const startHttp = (serve: SdkTransports, http: HttpStreamConfig): Promise<Listener> => {
     applyHttpConfig(http)
+    warnIfOpen(http)
     return serve.http(app, http)
   }
 
