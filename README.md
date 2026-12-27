@@ -149,6 +149,39 @@ createServer({
 })
 ```
 
+## Who May Call an HTTP Server
+
+A server over HTTP answers anyone who can reach its port, unless it checks. `createHttpAccess` (from `somamcp/node`) is that check: a bearer token, required by default.
+
+```typescript
+import { createHttpAccess, createServer } from "somamcp/node"
+
+const access = createHttpAccess({ risk: "including deleting notes" })
+const server = createServer({ authenticate: access.authenticate, name: "notes", version: "1.0.0" })
+
+const host = process.env.HOST ?? "127.0.0.1"
+await server.start({ httpStream: { cors: access.cors, host, port: 3000 }, transportType: "httpStream" })
+access.describe(host).forEach((line) => console.error(line))
+```
+
+The operator sets it with environment variables:
+
+| Variable                     | Default               | What it does                                                                                 |
+| ---------------------------- | --------------------- | -------------------------------------------------------------------------------------------- |
+| `MCP_HTTP_TOKEN`             | A new one every start | The token clients send as `Authorization: Bearer <token>`. `describe` prints a generated one |
+| `HTTP_ALLOWED_ORIGINS`       | None                  | Websites that may call the server, comma-separated                                           |
+| `HTTP_ALLOWED_HOSTS`         | Any                   | Host names the server answers to, comma-separated. localhost always works                    |
+| `HTTP_ALLOW_UNAUTHENTICATED` | `false`               | `true` turns the token off, so any machine that can reach the port can call every tool       |
+
+- **Answers:** no token gets a 401, and a wrong one a 403. `/health` stays open; `/health/detail`, `/info` and `/dashboard` take the token.
+- **A token that is set always counts,** even with `HTTP_ALLOW_UNAUTHENTICATED=true`.
+- **Turning the token off keeps websites out, not other machines.** Requests must name localhost or a host in `HTTP_ALLOWED_HOSTS`, but any program can send that name, and so can a reverse proxy. Only the MCP endpoint opens; `/health/detail`, `/info` and `/dashboard` close to everyone. Do it only where nobody else can reach the port.
+- **stdio is unaffected.** It has no request to check, so you can pass `authenticate` whatever the transport.
+- **Options:** `endpoint` when the MCP path isn't `/mcp`, `tokenVariable` to read the token from another variable, `risk` for the warning when the token is off, and `env` in place of `process.env`.
+- **Listen on `127.0.0.1` by default,** and set `HOST=0.0.0.0` in the Dockerfile, where a container needs it.
+
+A server that listens beyond this machine with no `authenticate` or `auth` gets a warning at startup, through `logger` or else on stderr. For each user signing in as themselves, use an [auth provider](#auth-providers) instead.
+
 ## Protected Artifacts
 
 Any artifact can opt into auth with `protected: true`. The route runs the server's `authenticate` callback via Hono middleware — same auth model as MCP protocol calls. Rejecting or throwing with a `Response` serves that response as-is, as on the MCP endpoint. Any other rejection or throw, or resolving to `undefined`/`null`, returns 401. If `protected: true` is set but no `authenticate` is configured, the route returns 401 unconditionally.
@@ -1053,16 +1086,16 @@ await server.start({
 
 ## Entry Points
 
-| Import               | Runs on                  | `createServer` defaults to | Adds                                                                                       |
-| -------------------- | ------------------------ | -------------------------- | ------------------------------------------------------------------------------------------ |
-| `somamcp`            | Workers, Deno, Bun, Node | `createSdkBackend`         | —                                                                                          |
-| `somamcp/node`       | Node (and Bun)           | `createNodeBackend`        | `start()` on a port or stdio, `createJsonFileTelemetry`, `{ path }` in the content helpers |
-| `somamcp/backend`    | anywhere                 | —                          | `createSdkBackend` and the backend types, for writing or wrapping a backend                |
-| `somamcp/otel`       | anywhere                 | —                          | `createOtelTracer` and `otelContextFrom`. Needs the optional peer `@opentelemetry/api`.    |
-| `somamcp/gateway`    | anywhere                 | —                          | `createGatewayManager` and `createGateway`, with the MCP client they need. See Gateways.   |
-| `somamcp/oauth`      | anywhere                 | —                          | The OAuth server on web standards. See OAuth server on Workers.                            |
-| `somamcp/cloudflare` | Cloudflare Workers       | —                          | `createDurableObjectStore` and `OAuthStoreObject`, the OAuth server's store on Workers.    |
-| `somamcp/edge`       | anywhere                 | `createSdkBackend`         | Nothing: an alias of `somamcp` kept through 2.x so 1.x imports resolve. Removed in 3.0.    |
+| Import               | Runs on                  | `createServer` defaults to | Adds                                                                                                           |
+| -------------------- | ------------------------ | -------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `somamcp`            | Workers, Deno, Bun, Node | `createSdkBackend`         | —                                                                                                              |
+| `somamcp/node`       | Node (and Bun)           | `createNodeBackend`        | `start()` on a port or stdio, `createHttpAccess`, `createJsonFileTelemetry`, `{ path }` in the content helpers |
+| `somamcp/backend`    | anywhere                 | —                          | `createSdkBackend` and the backend types, for writing or wrapping a backend                                    |
+| `somamcp/otel`       | anywhere                 | —                          | `createOtelTracer` and `otelContextFrom`. Needs the optional peer `@opentelemetry/api`.                        |
+| `somamcp/gateway`    | anywhere                 | —                          | `createGatewayManager` and `createGateway`, with the MCP client they need. See Gateways.                       |
+| `somamcp/oauth`      | anywhere                 | —                          | The OAuth server on web standards. See OAuth server on Workers.                                                |
+| `somamcp/cloudflare` | Cloudflare Workers       | —                          | `createDurableObjectStore` and `OAuthStoreObject`, the OAuth server's store on Workers.                        |
+| `somamcp/edge`       | anywhere                 | `createSdkBackend`         | Nothing: an alias of `somamcp` kept through 2.x so 1.x imports resolve. Removed in 3.0.                        |
 
 `somamcp/node` re-exports everything in `somamcp` and shares its modules rather than copying them, so values such as `UserError` are the same whichever entry you import them from. `pnpm validate` fails if Node-only code reaches anything `somamcp` loads, or if the core is emitted twice. It also runs the main entry inside `workerd`, Cloudflare's Workers runtime, without `nodejs_compat`, with both protocol eras, auth, content helpers, errors and resources (`test/workers/`).
 
@@ -1113,7 +1146,7 @@ How it behaves:
 - **`context.log` follows the client's log level.** A `2026-07-28` client receives tool logs only when its request asks for a log level (`io.modelcontextprotocol/logLevel`); otherwise the SDK drops them. 2025 clients receive them as before. Progress (`reportProgress`) is unaffected.
 - **`streamKeepalive`** (`enabled`, `intervalMs`; default 20 s) writes SSE comment frames onto an in-flight call's own stream. With it on, every tool call is answered as an SSE stream, so a long call that produces no output still gets keepalives. `httpStream.enableJsonResponse` turns them off; it applies to `2026-07-28` exchanges only.
 - **`maxRequestBodySize`** (bytes; default 4 MiB, the SDK's) caps an MCP request body. A larger one is answered `413` before it is parsed. Raise it for tools that take large inline arguments, such as a base64-encoded file. It applies to `fetch()` and to a port alike.
-- **`httpStream.host` defaults to `localhost`.** Pass `host: "0.0.0.0"` to listen on every interface, for example in a container.
+- **`httpStream.host` defaults to `localhost`.** Pass `host: "0.0.0.0"` to listen on every interface, for example in a container. Require a token first: see [Who May Call an HTTP Server](#who-may-call-an-http-server).
 - **Health reports `running` from construction**, because the backend can answer `fetch()` before `start()`. `stop()` closes the listener and in-flight streams and reports `stopped` (so `/health` answers 503), but `fetch()` still answers MCP requests.
 - **Removal is real:** `removeTool`, `removeResource` and `removePrompt` apply from the next request.
 - **The MCP path comes first.** The backend claims the MCP endpoint before artifacts and routes, so an `addRoute` on that path is never reached.
@@ -1168,6 +1201,11 @@ somamcp 2.0 drops FastMCP. If you need FastMCP, stay on somamcp `^1.5`, which ha
 
 - `createPageAccess`
 - Types: `PageAccess`, `PageAccessConfig`, `PageGuard`
+
+**HTTP access** (`somamcp/node` only)
+
+- `createHttpAccess`
+- Types: `HttpAccess`, `HttpAccessOptions`
 
 **Build info**
 
